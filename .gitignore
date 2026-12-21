@@ -1,0 +1,9 @@
+# Rust
+/target/
+
+# macOS
+.DS_Store
+
+# Claude Code (개인 설정과 내부 파일)
+.claude/settings.local.json
+.claude/.cc-writes/
