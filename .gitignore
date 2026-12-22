@@ -4,6 +4,8 @@
 # macOS
 .DS_Store
 
+# IDEA
+/.idea
+
 # Claude Code (개인 설정과 내부 파일)
-.claude/settings.local.json
-.claude/.cc-writes/
+/.claude
