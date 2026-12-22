@@ -26,10 +26,10 @@ fn error(change: impl FnOnce(&mut SpotConfig)) -> SpotError {
 }
 
 #[test]
-fn board_must_have_exactly_five_cards() {
+fn board_must_have_four_or_five_cards() {
     assert_eq!(
-        error(|spot| spot.board.truncate(4)),
-        SpotError::BoardSize(4)
+        error(|spot| spot.board.truncate(3)),
+        SpotError::BoardSize(3)
     );
     assert_eq!(
         error(|spot| spot.board.push(card("3c"))),

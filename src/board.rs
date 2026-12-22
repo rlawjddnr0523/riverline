@@ -1,6 +1,6 @@
-//! 고정된 리버 보드에서 상대 콤보의 도달 확률을 콤보별로 합산한다.
+//! 보드마다 상대 콤보의 도달 확률을 콤보별로 합산한다.
 
-use crate::card::CardSet;
+use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::evaluator::{HandRank, evaluate};
 use crate::values::ComboValues;
@@ -9,17 +9,29 @@ struct RankedCombo {
     index: usize,
     /// 두 홀카드의 카드 인덱스.
     cards: [usize; 2],
-    rank: HandRank,
+    /// 리버 보드에서만 있다.
+    rank: Option<HandRank>,
 }
 
-/// 리버 보드와 겹치지 않는 콤보를 핸드 랭크가 약한 순으로 정렬해 둔 것.
-pub(crate) struct RiverBoard {
-    ranked: Vec<RankedCombo>,
+/// 보드와 겹치지 않는 콤보. 리버 보드면 핸드 랭크가 약한 순으로 정렬해 둔다.
+pub(crate) struct Board {
+    combos: Vec<RankedCombo>,
+    /// 다음 카드가 깔린 보드들. [`unseen`] 순서이고 리버 보드면 비어 있다.
+    runouts: Vec<Board>,
 }
 
-impl RiverBoard {
-    pub(crate) fn new(board: CardSet) -> RiverBoard {
-        let mut ranked: Vec<RankedCombo> = (0..Combo::COUNT)
+/// `board`에 없는 카드를 카드 인덱스 순으로 낸다.
+pub(crate) fn unseen(board: CardSet) -> impl Iterator<Item = Card> {
+    (0..52)
+        .filter_map(Card::from_index)
+        .filter(move |&card| !board.contains(card))
+}
+
+impl Board {
+    /// `board`는 4장(턴) 또는 5장(리버)이다.
+    pub(crate) fn new(board: CardSet) -> Board {
+        let is_river = board.len() == 5;
+        let mut combos: Vec<RankedCombo> = (0..Combo::COUNT)
             .filter_map(Combo::from_index)
             .filter(|combo| !combo.overlaps(board))
             .map(|combo| {
@@ -30,32 +42,49 @@ impl RiverBoard {
                 RankedCombo {
                     index: combo.index(),
                     cards: combo.cards().map(|card| card.index()),
-                    rank: evaluate(cards),
+                    rank: is_river.then(|| evaluate(cards)),
                 }
             })
             .collect();
-        ranked.sort_by_key(|combo| combo.rank);
-        RiverBoard { ranked }
+        combos.sort_by_key(|combo| combo.rank);
+        let runouts = if is_river {
+            Vec::new()
+        } else {
+            unseen(board)
+                .map(|card| {
+                    let mut next = board;
+                    next.insert(card);
+                    Board::new(next)
+                })
+                .collect()
+        };
+        Board { combos, runouts }
+    }
+
+    pub(crate) fn runouts(&self) -> &[Board] {
+        &self.runouts
     }
 
     /// 콤보마다, 겹치는 카드가 없는 상대 콤보의 도달 확률 합을 구한다.
     pub(crate) fn compatible_reach(&self, opponent_reach: &ComboValues, out: &mut ComboValues) {
         let mut sum = ReachSum::new();
-        for combo in &self.ranked {
+        for combo in &self.combos {
             sum.add(combo, opponent_reach);
         }
         out.fill(0.0);
-        for combo in &self.ranked {
+        for combo in &self.combos {
             // 자기 자신과 같은 콤보는 두 카드 모두에서 빠졌으므로 한 번 되돌린다.
             out[combo.index] = sum.without_blocked(combo) + opponent_reach[combo.index];
         }
     }
 
     /// 콤보마다, 이기는 상대 콤보의 도달 확률 합에서 지는 쪽의 합을 뺀 값을 구한다.
+    /// 리버 보드에서만 부른다.
     pub(crate) fn showdown(&self, opponent_reach: &ComboValues, out: &mut ComboValues) {
+        debug_assert!(self.runouts.is_empty(), "쇼다운은 리버에서만 한다");
         out.fill(0.0);
         // 핸드 랭크가 같은 묶음끼리는 무승부라서 묶음 단위로 누적한다.
-        let ties = || self.ranked.chunk_by(|a, b| a.rank == b.rank);
+        let ties = || self.combos.chunk_by(|a, b| a.rank == b.rank);
         add_beaten_reach(ties(), 1.0, opponent_reach, out);
         add_beaten_reach(ties().rev(), -1.0, opponent_reach, out);
     }

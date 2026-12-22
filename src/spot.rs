@@ -37,7 +37,7 @@ impl fmt::Display for Player {
 /// 풀 스팟의 설정.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SpotConfig {
-    /// 리버까지 고정된 보드 5장.
+    /// 턴까지 고정한 4장 또는 리버까지 고정한 5장. 4장이면 리버 카드를 모두 펼쳐 푼다.
     pub board: Vec<Card>,
     /// OOP의 레인지. 보드와 겹치는 콤보는 풀 때 빠진다.
     pub oop_range: Range,
@@ -47,6 +47,9 @@ pub struct SpotConfig {
     pub starting_pot: f64,
     /// 유효 스택(칩).
     pub effective_stack: f64,
+    /// 보드의 마지막 스트리트 바로 앞 스트리트에서 마지막으로 벳·레이즈한 플레이어. 체크로
+    /// 끝났거나 모르면 `None`이다. IP면 동크 벳 규칙에 따라 OOP가 먼저 벳할 수 없다.
+    pub previous_aggressor: Option<Player>,
     /// 유효 스택을 넘는 벳은 올인이 된다.
     pub bet_tree: BetTree,
     /// 이 값 이하가 되면 멈춘다. 시작 팟 대비 비율이다.
@@ -63,6 +66,7 @@ impl Default for SpotConfig {
             ip_range: Range::default(),
             starting_pot: 0.0,
             effective_stack: 0.0,
+            previous_aggressor: None,
             bet_tree: BetTree::default(),
             target_exploitability: 0.005,
             max_iterations: 10_000,
@@ -73,7 +77,7 @@ impl Default for SpotConfig {
 /// 스팟 설정이 잘못됐을 때의 오류.
 #[derive(Clone, PartialEq, Debug)]
 pub enum SpotError {
-    /// 보드가 5장이 아니다.
+    /// 보드가 4장도 5장도 아니다.
     BoardSize(usize),
     DuplicateBoardCard(Card),
     /// 보드와 겹치는 콤보를 빼고 나면 레인지에 남는 콤보가 없다.
@@ -93,7 +97,7 @@ impl fmt::Display for SpotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SpotError::BoardSize(size) => {
-                write!(f, "보드는 5장이어야 하는데 {size}장입니다")
+                write!(f, "보드는 4장 또는 5장이어야 하는데 {size}장입니다")
             }
             SpotError::DuplicateBoardCard(card) => {
                 write!(f, "보드에 {card}가 두 번 이상 있습니다")
@@ -136,6 +140,7 @@ pub(crate) struct Spot {
     oop_range: Vec<(Combo, f32)>,
     ip_range: Vec<(Combo, f32)>,
     pub(crate) bet_tree: BetTree,
+    pub(crate) previous_aggressor: Option<Player>,
     /// 유효 스택. 시작 팟 대비 비율이다.
     pub(crate) stack: f64,
     pub(crate) target_exploitability: f64,
@@ -180,7 +185,7 @@ impl Spot {
             return Err(SpotError::ZeroMaxIterations);
         }
 
-        let board = river_board(&config.board)?;
+        let board = fixed_board(&config.board)?;
         let oop_range = playable_range(Player::Oop, &config.oop_range, board)?;
         let ip_range = playable_range(Player::Ip, &config.ip_range, board)?;
         let can_be_dealt = oop_range.iter().any(|(oop, _)| {
@@ -196,6 +201,7 @@ impl Spot {
             oop_range,
             ip_range,
             bet_tree: tree.clone(),
+            previous_aggressor: config.previous_aggressor,
             stack: config.effective_stack / config.starting_pot,
             target_exploitability,
             max_iterations: config.max_iterations,
@@ -210,8 +216,8 @@ impl Spot {
     }
 }
 
-fn river_board(cards: &[Card]) -> Result<CardSet, SpotError> {
-    if cards.len() != 5 {
+fn fixed_board(cards: &[Card]) -> Result<CardSet, SpotError> {
+    if !(4..=5).contains(&cards.len()) {
         return Err(SpotError::BoardSize(cards.len()));
     }
     let mut board = CardSet::default();

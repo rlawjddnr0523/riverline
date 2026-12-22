@@ -55,6 +55,7 @@ fn toy_spot(oop_range: Vec<Combo>, ip_range: Vec<Combo>, bet_size: f64) -> SpotC
         ip_range: range(&ip_range),
         starting_pot: 100.0,
         effective_stack: 1000.0,
+        previous_aggressor: None,
         bet_tree: one_bet(bet_size),
         target_exploitability: 0.0001,
         max_iterations: 2_000,
@@ -147,6 +148,7 @@ fn blocker_spot() -> SpotConfig {
             .unwrap(),
         starting_pot: 100.0,
         effective_stack: 300.0,
+        previous_aggressor: None,
         bet_tree: one_bet(0.75),
         target_exploitability: 0.0,
         max_iterations: 30,
@@ -262,6 +264,7 @@ fn default_target_exploitability_is_half_a_percent_of_the_pot() {
         ip_range: range(&combos(BLUFF_CATCHERS)),
         starting_pot: 100.0,
         effective_stack: 100.0,
+        previous_aggressor: None,
         bet_tree: one_bet(1.0),
         ..SpotConfig::default()
     };

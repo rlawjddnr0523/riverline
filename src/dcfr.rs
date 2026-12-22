@@ -1,9 +1,9 @@
 //! DCFR(Discounted CFR) 반복.
 
-use crate::river::RiverBoard;
+use crate::board::Board;
 use crate::spot::Player;
 use crate::tree::{Decision, Node};
-use crate::values::{ComboValues, ZEROS, add, product};
+use crate::values::{ComboValues, ZEROS, add, product, reach_after_deal};
 
 const ALPHA: f64 = 1.5;
 const BETA: f64 = 0.0;
@@ -38,7 +38,7 @@ impl Discount {
 /// 가치는 상대의 도달 확률로만 가중한 counterfactual value다.
 pub(crate) fn update(
     node: &mut Node,
-    river: &RiverBoard,
+    board: &Board,
     hero: Player,
     hero_reach: &ComboValues,
     opponent_reach: &ComboValues,
@@ -57,7 +57,7 @@ pub(crate) fn update(
                 .zip(&mut action_values)
             {
                 let reach = product(hero_reach, frequencies);
-                update(child, river, hero, &reach, opponent_reach, discount, values);
+                update(child, board, hero, &reach, opponent_reach, discount, values);
                 for ((out, frequency), value) in out.iter_mut().zip(frequencies).zip(values) {
                     *out += frequency * *value;
                 }
@@ -79,7 +79,7 @@ pub(crate) fn update(
                 let reach = product(opponent_reach, frequencies);
                 update(
                     child,
-                    river,
+                    board,
                     hero,
                     hero_reach,
                     &reach,
@@ -89,7 +89,24 @@ pub(crate) fn update(
                 add(out, &values);
             }
         }
-        Node::Terminal(terminal) => terminal.values(river, hero, opponent_reach, out),
+        Node::Chance(children) => {
+            let reach = reach_after_deal(opponent_reach, children.len());
+            let mut values = ZEROS;
+            out.fill(0.0);
+            for (child, runout) in children.iter_mut().zip(board.runouts()) {
+                update(
+                    child,
+                    runout,
+                    hero,
+                    hero_reach,
+                    &reach,
+                    discount,
+                    &mut values,
+                );
+                add(out, &values);
+            }
+        }
+        Node::Terminal(terminal) => terminal.values(board, hero, opponent_reach, out),
     }
 }
 

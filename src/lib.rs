@@ -2,13 +2,13 @@
 //!
 //! 개발 계획은 `docs/plan.md`를 참고한다.
 
+mod board;
 mod card;
 mod combo;
 mod dcfr;
 mod evaluator;
 mod exploitability;
 mod range;
-mod river;
 mod solution;
 mod spot;
 mod tree;

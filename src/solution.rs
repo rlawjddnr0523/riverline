@@ -2,12 +2,13 @@
 
 use std::fmt;
 
+use crate::board::{Board, unseen};
+use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::dcfr::{self, Discount};
 use crate::exploitability::exploitability;
-use crate::river::RiverBoard;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
-use crate::tree::{Action, Decision, Node, river_tree};
+use crate::tree::{Action, Decision, Node, game_tree};
 use crate::values::{ComboValues, ZEROS};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
@@ -25,10 +26,15 @@ pub fn solve_with_progress(
     mut progress: impl FnMut(u32, f64),
 ) -> Result<Solution, SpotError> {
     let spot = Spot::new(config)?;
-    let river = RiverBoard::new(spot.board);
+    let board = Board::new(spot.board);
     let oop = initial_reach(spot.range(Player::Oop));
     let ip = initial_reach(spot.range(Player::Ip));
-    let mut root = river_tree(&spot.bet_tree, spot.stack);
+    let mut root = game_tree(
+        &spot.bet_tree,
+        spot.stack,
+        spot.board,
+        spot.previous_aggressor,
+    );
 
     let mut values = ZEROS;
     let mut iterations = 0;
@@ -38,7 +44,7 @@ pub fn solve_with_progress(
         for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
             dcfr::update(
                 &mut root,
-                &river,
+                &board,
                 hero,
                 own,
                 opponent,
@@ -49,7 +55,7 @@ pub fn solve_with_progress(
 
         let is_last = iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
-            let exploitability = exploitability(&root, &river, &oop, &ip);
+            let exploitability = exploitability(&root, &board, &oop, &ip);
             progress(iterations, exploitability);
             if is_last || exploitability <= spot.target_exploitability {
                 break exploitability;
@@ -83,6 +89,10 @@ pub enum PathError {
         found: String,
         available: Vec<Action>,
     },
+    /// `step`번째 단계는 `river:<카드>`여야 하는데 아니거나, 이미 보드에 있는 카드다.
+    ExpectedCard { step: usize, found: String },
+    /// 경로는 맞지만 `step`번째 단계 다음이 카드가 깔리는 지점이라 결정이 없다.
+    AwaitingCard { step: usize },
     /// 경로는 맞지만 `step`번째 행동으로 핸드가 끝나 결정이 없다.
     HandOver { step: usize },
 }
@@ -103,6 +113,16 @@ impl fmt::Display for PathError {
                 let available: Vec<String> = available.iter().map(Action::to_string).collect();
                 write!(f, "없는 행동입니다. 가능한 액션: {}", available.join(", "))
             }
+            PathError::ExpectedCard { step, found } => write!(
+                f,
+                "액션 경로의 {step}번째 단계 '{found}' 자리에는 보드에 없는 카드를 \
+                 river:<카드> 형식으로 적어야 합니다"
+            ),
+            PathError::AwaitingCard { step } => write!(
+                f,
+                "액션 경로의 {step}번째 단계 다음은 리버 카드가 깔리는 지점입니다. \
+                 river:<카드>를 이어서 적어 주세요"
+            ),
             PathError::HandOver { step } => write!(
                 f,
                 "액션 경로의 {step}번째 단계에서 핸드가 끝나 결정 노드가 없습니다"
@@ -139,40 +159,62 @@ impl Solution {
 
     /// 루트에서 `path`의 행동을 차례로 따라간 결정 노드의 전략.
     /// 없는 행동이 있거나 도착한 곳이 결정 노드가 아니면 `None`.
+    /// 카드가 깔린 뒤의 노드는 [`Solution::node_at`]으로만 조회한다.
     pub fn node(&self, path: &[Action]) -> Option<NodeStrategy> {
         let mut node = &self.root;
         for &action in path {
             node = node.child(|a| a == action)?;
         }
         match node {
-            Node::Decision(decision) => Some(self.strategy(decision)),
-            Node::Terminal(_) => None,
+            Node::Decision(decision) => Some(self.strategy(decision, self.spot.board)),
+            Node::Chance(_) | Node::Terminal(_) => None,
         }
     }
 
-    /// `check/bet75`처럼 `/`로 구분한 액션 경로의 결정 노드 전략. 빈 문자열은 루트다.
-    /// 각 단계의 표기는 [`Action`]을 문자열로 쓴 것이다.
+    /// `check/bet75/call/river:Kh`처럼 `/`로 구분한 액션 경로의 결정 노드 전략. 빈 문자열은
+    /// 루트다. 행동의 표기는 [`Action`]을 문자열로 쓴 것이고, 리버 카드가 깔리는 지점에서는
+    /// `river:<카드>`를 쓴다.
     pub fn node_at(&self, path: &str) -> Result<NodeStrategy, PathError> {
         let steps = path.split('/').filter(|_| !path.is_empty());
         let mut node = &self.root;
+        let mut board = self.spot.board;
         let mut step = 0;
         for found in steps {
             step += 1;
-            node =
-                node.child(|a| a.to_string() == found)
-                    .ok_or_else(|| PathError::UnknownAction {
+            node = match node {
+                Node::Chance(children) => {
+                    let (card, child) = found
+                        .strip_prefix("river:")
+                        .and_then(|card| card.parse::<Card>().ok())
+                        .and_then(|card| {
+                            let index = unseen(board).position(|c| c == card)?;
+                            Some((card, &children[index]))
+                        })
+                        .ok_or_else(|| PathError::ExpectedCard {
+                            step,
+                            found: found.to_string(),
+                        })?;
+                    board.insert(card);
+                    child
+                }
+                _ => node.child(|a| a.to_string() == found).ok_or_else(|| {
+                    PathError::UnknownAction {
                         step,
                         found: found.to_string(),
                         available: node.actions().to_vec(),
-                    })?;
+                    }
+                })?,
+            };
         }
         match node {
-            Node::Decision(decision) => Ok(self.strategy(decision)),
+            Node::Decision(decision) => Ok(self.strategy(decision, board)),
+            Node::Chance(_) => Err(PathError::AwaitingCard { step }),
             Node::Terminal(_) => Err(PathError::HandOver { step }),
         }
     }
 
-    fn strategy(&self, decision: &Decision) -> NodeStrategy {
+    /// `board`는 이 노드까지 깔린 카드다. 겹치는 콤보는 결과에서 뺀다.
+    fn strategy(&self, decision: &Decision, board: CardSet) -> NodeStrategy {
         let frequencies = decision.strategy_sum.frequencies();
         NodeStrategy {
             player: decision.player,
@@ -181,6 +223,7 @@ impl Solution {
                 .spot
                 .range(decision.player)
                 .iter()
+                .filter(|(combo, _)| !combo.overlaps(board))
                 .map(|&(combo, weight)| ComboStrategy {
                     combo,
                     weight,

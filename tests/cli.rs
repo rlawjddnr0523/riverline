@@ -45,6 +45,7 @@ fn output_matches_the_library_result() {
         ip_range: "AA,KK".parse().unwrap(),
         starting_pot: 100.0,
         effective_stack: 300.0,
+        previous_aggressor: None,
         bet_tree: BetTree {
             river: vec![BetSize::Pot(0.5), BetSize::AllIn],
             raise_cap: 0,
@@ -147,4 +148,27 @@ fn progress_goes_to_stderr() {
         "{stderr}"
     );
     assert!(last.contains("exploitability"), "{stderr}");
+}
+
+#[test]
+fn turn_board_and_donk_settings_are_read() {
+    let mut config = spot_json();
+    config["board"] = json!("QhQd8s5c");
+    config["bet_tree"] = json!({ "turn": [0.5], "river": [1.0], "raise_cap": 0 });
+    config["max_iterations"] = json!(20);
+    config["previous_aggressor"] = json!("ip");
+
+    let actions = |name: &str, config: &Value| {
+        let output = run(name, &config.to_string());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["root"]["actions"].clone()
+    };
+    assert_eq!(actions("turn_no_donk", &config), json!(["check"]));
+    config["bet_tree"]["donk_bet"] = json!(true);
+    assert_eq!(actions("turn_donk", &config), json!(["check", "bet50"]));
 }

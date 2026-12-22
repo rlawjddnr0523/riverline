@@ -8,7 +8,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use gto_solver::{BetSize, BetTree, Solution, SpotConfig, parse_cards, solve_with_progress};
+use gto_solver::{
+    BetSize, BetTree, Player, Solution, SpotConfig, parse_cards, solve_with_progress,
+};
 use serde::{Deserialize, Serialize};
 
 fn main() -> ExitCode {
@@ -56,10 +58,19 @@ struct ConfigJson {
     ip_range: String,
     starting_pot: f64,
     effective_stack: f64,
+    /// `"oop"` 또는 `"ip"`.
+    previous_aggressor: Option<PlayerJson>,
     #[serde(default)]
     bet_tree: BetTreeJson,
     target_exploitability: Option<f64>,
     max_iterations: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PlayerJson {
+    Oop,
+    Ip,
 }
 
 #[derive(Deserialize, Default)]
@@ -70,6 +81,7 @@ struct BetTreeJson {
     river: Option<Vec<BetSizeJson>>,
     raise_sizes: Option<Vec<f64>>,
     raise_cap: Option<u32>,
+    donk_bet: Option<bool>,
     all_in_threshold: Option<f64>,
 }
 
@@ -105,6 +117,10 @@ impl ConfigJson {
                 .map_err(|e| format!("ip_range: {e}"))?,
             starting_pot: self.starting_pot,
             effective_stack: self.effective_stack,
+            previous_aggressor: self.previous_aggressor.map(|player| match player {
+                PlayerJson::Oop => Player::Oop,
+                PlayerJson::Ip => Player::Ip,
+            }),
             bet_tree: self.bet_tree.into_bet_tree(),
             target_exploitability: self
                 .target_exploitability
@@ -133,6 +149,7 @@ impl BetTreeJson {
             river: sizes(self.river, defaults.river),
             raise_sizes: self.raise_sizes.unwrap_or(defaults.raise_sizes),
             raise_cap: self.raise_cap.unwrap_or(defaults.raise_cap),
+            donk_bet: self.donk_bet.unwrap_or(defaults.donk_bet),
             all_in_threshold: self.all_in_threshold.unwrap_or(defaults.all_in_threshold),
         }
     }
