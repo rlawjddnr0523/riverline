@@ -107,7 +107,7 @@ fn bad_config_fails_with_a_readable_message() {
         ("broken_json", "{ \"board\": ".to_string(), "JSON"),
         ("unknown_key", with("startingpot", json!(1)), "startingpot"),
         ("bad_card", with("board", json!("QhQd8s5cXx")), "board"),
-        ("short_board", with("board", json!("QhQd8s")), "5장"),
+        ("short_board", with("board", json!("QhQd")), "5장"),
         ("bad_range", with("ip_range", json!("AA,ZZ")), "ip_range"),
         ("bad_pot", with("starting_pot", json!(0)), "시작 팟"),
         (
@@ -171,4 +171,74 @@ fn turn_board_and_donk_settings_are_read() {
     assert_eq!(actions("turn_no_donk", &config), json!(["check"]));
     config["bet_tree"]["donk_bet"] = json!(true);
     assert_eq!(actions("turn_donk", &config), json!(["check", "bet50"]));
+}
+
+/// 턴과 리버를 체크만 하는 플랍 스팟. 트리가 수백 MB라 최대 메모리가 트리 크기를 드러낸다.
+fn flop_json() -> Value {
+    json!({
+        "board": "Ks7d2c",
+        "oop_range": "AA,76s",
+        "ip_range": "KK,AQs",
+        "starting_pot": 100,
+        "effective_stack": 500,
+        "bet_tree": { "flop": [0.75], "turn": [], "river": [], "raise_cap": 0 },
+        "max_iterations": 2
+    })
+}
+
+#[test]
+fn output_reports_performance_and_the_estimate_comes_first() {
+    let output = run("performance", &flop_json().to_string());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(json["iterations"], 2);
+    let total = json["total_seconds"].as_f64().unwrap();
+    let per_iteration = json["seconds_per_iteration"].as_f64().unwrap();
+    assert!(per_iteration > 0.0 && per_iteration * 2.0 < total);
+
+    let first = stderr.lines().next().unwrap();
+    assert!(
+        first.contains("노드") && first.contains("예상 메모리"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("경고"), "{stderr}");
+
+    // 이 프로세스는 풀이 하나만 하므로 최대 메모리는 예상치 근처여야 한다.
+    let estimate = json["estimated_memory_bytes"].as_u64().unwrap();
+    let peak = json["peak_memory_bytes"].as_u64().unwrap();
+    assert!(
+        peak > estimate * 7 / 10 && peak < estimate * 12 / 10 + 50_000_000,
+        "예상 {estimate}, 실제 {peak}"
+    );
+}
+
+#[test]
+fn estimate_option_reports_the_tree_size_without_solving() {
+    // 기본 벳 트리의 100bb 싱글 레이즈드 팟 플랍은 풀기에는 너무 크다.
+    let config = json!({
+        "board": "Ks7d2c",
+        "oop_range": "AA",
+        "ip_range": "KK",
+        "starting_pot": 5.5,
+        "effective_stack": 97.5
+    });
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("estimate_only.json");
+    std::fs::write(&path, config.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gto-solver"))
+        .arg("--estimate")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(json["nodes"].as_u64() > json["decision_nodes"].as_u64());
+    assert!(json["estimated_memory_bytes"].as_u64().unwrap() > 6 << 30);
+    assert!(
+        stderr.contains("경고") && stderr.contains("6GB"),
+        "{stderr}"
+    );
 }

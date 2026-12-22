@@ -9,17 +9,22 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gto_solver::{
-    BetSize, BetTree, Player, Solution, SpotConfig, parse_cards, solve_with_progress,
+    BetSize, BetTree, Player, Solution, SpotConfig, TreeEstimate, estimate, parse_cards,
+    solve_with_progress,
 };
 use serde::{Deserialize, Serialize};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let [path] = args.as_slice() else {
-        eprintln!("사용법: gto-solver <설정 파일.json>");
-        return ExitCode::from(2);
+    let (path, estimate_only) = match args.as_slice() {
+        [option, path] if option == "--estimate" => (path, true),
+        [path] if path != "--estimate" => (path, false),
+        _ => {
+            eprintln!("사용법: gto-solver [--estimate] <설정 파일.json>");
+            return ExitCode::from(2);
+        }
     };
-    match run(Path::new(path)) {
+    match run(Path::new(path), estimate_only) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("오류: {error}");
@@ -28,13 +33,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path) -> Result<(), Box<dyn Error>> {
+/// 개발 기기에서 스팟 하나가 쓸 수 있는 메모리.
+const MEMORY_BUDGET: u64 = 6 << 30;
+
+fn run(path: &Path, estimate_only: bool) -> Result<(), Box<dyn Error>> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("설정 파일 {}을(를) 읽지 못했습니다: {e}", path.display()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let config: ConfigJson = serde_json::from_str(text)
         .map_err(|e| format!("설정 파일의 JSON 내용이 잘못됐습니다: {e}"))?;
-    let solution = solve_with_progress(&config.into_spot()?, |iterations, exploitability| {
+    let spot = config.into_spot()?;
+    let tree = estimate(&spot)?;
+    report_estimate(&tree);
+    if estimate_only {
+        return print_json(&EstimateJson::from(tree));
+    }
+    let solution = solve_with_progress(&spot, |iterations, exploitability| {
         // 진행 상황은 참고용이라 표준 오류가 닫혀 있어도 풀이를 계속한다.
         let _ = writeln!(
             std::io::stderr(),
@@ -42,9 +56,30 @@ fn run(path: &Path) -> Result<(), Box<dyn Error>> {
             exploitability * 100.0
         );
     })?;
+    print_json(&OutputJson::new(&solution, &tree))
+}
 
+/// 풀이를 시작하기 전에 트리 크기를 표준 오류에 알린다.
+fn report_estimate(tree: &TreeEstimate) {
+    let mut stderr = std::io::stderr();
+    let gigabytes = tree.memory_bytes as f64 / (1u64 << 30) as f64;
+    let _ = writeln!(
+        stderr,
+        "노드 {}개(결정 {}개), 예상 메모리 {gigabytes:.2}GB",
+        tree.nodes, tree.decision_nodes
+    );
+    if tree.memory_bytes > MEMORY_BUDGET {
+        let _ = writeln!(
+            stderr,
+            "경고: 예상 메모리가 예산 {}GB를 넘습니다",
+            MEMORY_BUDGET >> 30
+        );
+    }
+}
+
+fn print_json(value: &impl Serialize) -> Result<(), Box<dyn Error>> {
     let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &OutputJson::from(&solution))?;
+    serde_json::to_writer(&mut stdout, value)?;
     writeln!(stdout)?;
     Ok(())
 }
@@ -156,9 +191,32 @@ impl BetTreeJson {
 }
 
 #[derive(Serialize)]
+struct EstimateJson {
+    nodes: u64,
+    decision_nodes: u64,
+    estimated_memory_bytes: u64,
+}
+
+impl From<TreeEstimate> for EstimateJson {
+    fn from(tree: TreeEstimate) -> EstimateJson {
+        EstimateJson {
+            nodes: tree.nodes,
+            decision_nodes: tree.decision_nodes,
+            estimated_memory_bytes: tree.memory_bytes,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct OutputJson {
     exploitability: f64,
     iterations: u32,
+    total_seconds: f64,
+    seconds_per_iteration: f64,
+    /// 운영체제가 알려 주지 않으면 `null`이다.
+    peak_memory_bytes: Option<u64>,
+    #[serde(flatten)]
+    tree: EstimateJson,
     root: NodeJson,
 }
 
@@ -177,12 +235,16 @@ struct ComboJson {
     frequencies: Vec<f32>,
 }
 
-impl From<&Solution> for OutputJson {
-    fn from(solution: &Solution) -> OutputJson {
+impl OutputJson {
+    fn new(solution: &Solution, tree: &TreeEstimate) -> OutputJson {
         let root = solution.root();
         OutputJson {
             exploitability: solution.exploitability(),
             iterations: solution.iterations(),
+            total_seconds: solution.solve_time().as_secs_f64(),
+            seconds_per_iteration: solution.iteration_time().as_secs_f64(),
+            peak_memory_bytes: solution.peak_memory_bytes(),
+            tree: EstimateJson::from(*tree),
             root: NodeJson {
                 player: root.player.to_string(),
                 actions: root.actions.iter().map(ToString::to_string).collect(),

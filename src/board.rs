@@ -27,11 +27,19 @@ pub(crate) fn unseen(board: CardSet) -> impl Iterator<Item = Card> {
         .filter(move |&card| !board.contains(card))
 }
 
+/// `board_len`장 보드와 겹치지 않는 콤보 수.
+fn combo_count(board_len: usize) -> usize {
+    let unseen = 52 - board_len;
+    unseen * (unseen - 1) / 2
+}
+
 impl Board {
-    /// `board`는 4장(턴) 또는 5장(리버)이다.
+    /// `board`는 3장(플랍), 4장(턴) 또는 5장(리버)이다.
     pub(crate) fn new(board: CardSet) -> Board {
         let is_river = board.len() == 5;
-        let mut combos: Vec<RankedCombo> = (0..Combo::COUNT)
+        // 보드 수천 개를 만들기 때문에 남는 용량 없이 한 번에 잡는다.
+        let mut combos = Vec::with_capacity(combo_count(board.len()));
+        let playable = (0..Combo::COUNT)
             .filter_map(Combo::from_index)
             .filter(|combo| !combo.overlaps(board))
             .map(|combo| {
@@ -44,8 +52,8 @@ impl Board {
                     cards: combo.cards().map(|card| card.index()),
                     rank: is_river.then(|| evaluate(cards)),
                 }
-            })
-            .collect();
+            });
+        combos.extend(playable);
         combos.sort_by_key(|combo| combo.rank);
         let runouts = if is_river {
             Vec::new()
@@ -59,6 +67,17 @@ impl Board {
                 .collect()
         };
         Board { combos, runouts }
+    }
+
+    /// `board_len`장 보드로 [`Board::new`]를 만들 때 차지하는 바이트 수.
+    pub(crate) fn memory_bytes(board_len: usize) -> u64 {
+        let (mut bytes, mut boards) = (0, 1);
+        for len in board_len..=5 {
+            let combos = combo_count(len) * size_of::<RankedCombo>();
+            bytes += boards * (size_of::<Board>() + combos) as u64;
+            boards *= 52 - len as u64;
+        }
+        bytes
     }
 
     pub(crate) fn runouts(&self) -> &[Board] {

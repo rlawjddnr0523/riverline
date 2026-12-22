@@ -37,7 +37,8 @@ impl fmt::Display for Player {
 /// 풀 스팟의 설정.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SpotConfig {
-    /// 턴까지 고정한 4장 또는 리버까지 고정한 5장. 4장이면 리버 카드를 모두 펼쳐 푼다.
+    /// 플랍 3장, 턴까지 고정한 4장, 리버까지 고정한 5장 중 하나. 깔리지 않은 카드는 모두
+    /// 펼쳐 푼다.
     pub board: Vec<Card>,
     /// OOP의 레인지. 보드와 겹치는 콤보는 풀 때 빠진다.
     pub oop_range: Range,
@@ -77,7 +78,7 @@ impl Default for SpotConfig {
 /// 스팟 설정이 잘못됐을 때의 오류.
 #[derive(Clone, PartialEq, Debug)]
 pub enum SpotError {
-    /// 보드가 4장도 5장도 아니다.
+    /// 보드가 3~5장이 아니다.
     BoardSize(usize),
     DuplicateBoardCard(Card),
     /// 보드와 겹치는 콤보를 빼고 나면 레인지에 남는 콤보가 없다.
@@ -97,7 +98,7 @@ impl fmt::Display for SpotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SpotError::BoardSize(size) => {
-                write!(f, "보드는 4장 또는 5장이어야 하는데 {size}장입니다")
+                write!(f, "보드는 3~5장이어야 하는데 {size}장입니다")
             }
             SpotError::DuplicateBoardCard(card) => {
                 write!(f, "보드에 {card}가 두 번 이상 있습니다")
@@ -217,7 +218,7 @@ impl Spot {
 }
 
 fn fixed_board(cards: &[Card]) -> Result<CardSet, SpotError> {
-    if !(4..=5).contains(&cards.len()) {
+    if !(3..=5).contains(&cards.len()) {
         return Err(SpotError::BoardSize(cards.len()));
     }
     let mut board = CardSet::default();

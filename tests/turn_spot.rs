@@ -145,7 +145,10 @@ fn path_errors_point_at_the_river_card_step() {
 
     assert_eq!(
         solution.node_at("check/check"),
-        Err(PathError::AwaitingCard { step: 2 })
+        Err(PathError::AwaitingCard {
+            step: 2,
+            street: "river"
+        })
     );
     // 행동, 보드에 있는 카드, 잘못된 표기는 모두 카드 자리에 올 수 없다.
     for found in ["check", "river:Ks", "river:Xx", "2s"] {
@@ -153,6 +156,7 @@ fn path_errors_point_at_the_river_card_step() {
             solution.node_at(&format!("check/check/{found}")),
             Err(PathError::ExpectedCard {
                 step: 3,
+                street: "river",
                 found: found.to_string()
             })
         );
