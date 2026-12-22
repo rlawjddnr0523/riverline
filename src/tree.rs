@@ -1,23 +1,104 @@
 //! 게임 트리와 노드별 누적값.
 
+use std::fmt;
+
 use crate::combo::Combo;
 use crate::river::RiverBoard;
 use crate::spot::Player;
 use crate::values::{ComboValues, ZEROS};
 
-/// 결정 노드에서 고를 수 있는 행동.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// 벳 크기 하나.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BetSize {
+    /// 팟 대비 비율. 1.0이 팟 크기다.
+    Pot(f64),
+    AllIn,
+}
+
+/// 스팟에서 허용하는 벳·레이즈 크기와 횟수.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BetTree {
+    pub flop: Vec<BetSize>,
+    pub turn: Vec<BetSize>,
+    pub river: Vec<BetSize>,
+    /// 레이즈 크기. 상대 벳(레이즈)의 몇 배로 올릴지이며 2 이상이다.
+    /// 2 이상이면 어느 레이즈든 최소 레이즈 규칙을 지킨다(재레이즈는 더 작아도 될 수 있지만 막는다).
+    pub raise_sizes: Vec<f64>,
+    /// 스트리트당 레이즈할 수 있는 횟수.
+    pub raise_cap: u32,
+    /// 벳이나 레이즈를 하고 남는 칩이 그 직후 팟(건 칩까지 포함, 상대의 콜은 제외)의
+    /// 이 비율 이하이면 올인으로 바꾼다.
+    pub all_in_threshold: f64,
+}
+
+impl Default for BetTree {
+    /// 플랍 33%·75%, 턴 50%·100%, 리버 50%·100%·올인. 레이즈는 스트리트당 1회 3배,
+    /// 올인 전환은 12%.
+    fn default() -> BetTree {
+        use BetSize::{AllIn, Pot};
+        BetTree {
+            flop: vec![Pot(0.33), Pot(0.75)],
+            turn: vec![Pot(0.5), Pot(1.0)],
+            river: vec![Pot(0.5), Pot(1.0), AllIn],
+            raise_sizes: vec![3.0],
+            raise_cap: 1,
+            all_in_threshold: 0.12,
+        }
+    }
+}
+
+/// 결정 노드에서 고를 수 있는 행동. 표기는 액션 경로의 한 단계와 같다.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Check,
-    Bet,
+    /// 팟 대비 비율. `bet75`는 `Bet(0.75)`다.
+    Bet(f64),
+    /// 상대 벳의 배수. `raise3`은 `Raise(3.0)`이다.
+    Raise(f64),
+    /// 남은 칩을 모두 거는 벳이나 레이즈.
+    AllIn,
     Fold,
     Call,
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // 0.33 * 100.0 같은 곱셈의 끝자리 오차를 지운다.
+        let tidy = |value: f64| (value * 1e6).round() / 1e6;
+        match *self {
+            Action::Check => f.write_str("check"),
+            Action::Bet(size) => write!(f, "bet{}", tidy(size * 100.0)),
+            Action::Raise(multiple) => write!(f, "raise{}", tidy(multiple)),
+            Action::AllIn => f.write_str("allin"),
+            Action::Fold => f.write_str("fold"),
+            Action::Call => f.write_str("call"),
+        }
+    }
 }
 
 /// 게임 트리의 한 지점.
 pub(crate) enum Node {
     Decision(Decision),
     Terminal(Terminal),
+}
+
+impl Node {
+    /// 결정 노드의 행동 목록. 종료 노드면 비어 있다.
+    pub(crate) fn actions(&self) -> &[Action] {
+        match self {
+            Node::Decision(decision) => &decision.actions,
+            Node::Terminal(_) => &[],
+        }
+    }
+
+    /// `is_wanted`인 행동을 따라간 자식 노드.
+    pub(crate) fn child(&self, is_wanted: impl Fn(Action) -> bool) -> Option<&Node> {
+        let Node::Decision(decision) = self else {
+            return None;
+        };
+        let index = decision.actions.iter().position(|&a| is_wanted(a))?;
+        Some(&decision.children[index])
+    }
 }
 
 /// 종료 노드.
@@ -113,34 +194,112 @@ impl ActionTable {
     }
 }
 
-/// 벳 크기 하나, 레이즈 없는 리버 트리. `bet`은 시작 팟 대비 비율이다.
-pub(crate) fn river_tree(bet: f64) -> Node {
-    let showdown = |stake| Node::Terminal(Terminal::Showdown { stake });
-    let facing_bet = |player| {
-        let fold = Terminal::Fold {
-            folder: player,
-            stake: 0.5,
-        };
-        Decision::node(
-            player,
-            vec![
-                (Action::Fold, Node::Terminal(fold)),
-                (Action::Call, showdown(0.5 + bet)),
-            ],
-        )
+/// 리버 트리를 만든다. 칩은 모두 시작 팟 대비 비율이며 `stack`은 유효 스택이다.
+pub(crate) fn river_tree(tree: &BetTree, stack: f64) -> Node {
+    let betting = Betting {
+        tree,
+        sizes: &tree.river,
+        stack,
     };
-    let after_check = Decision::node(
-        Player::Ip,
-        vec![
-            (Action::Check, showdown(0.5)),
-            (Action::Bet, facing_bet(Player::Oop)),
-        ],
-    );
-    Decision::node(
-        Player::Oop,
-        vec![
-            (Action::Check, after_check),
-            (Action::Bet, facing_bet(Player::Ip)),
-        ],
-    )
+    betting.open(Player::Oop)
+}
+
+/// 한 스트리트의 베팅 규칙.
+struct Betting<'a> {
+    tree: &'a BetTree,
+    /// 이 스트리트의 벳 크기.
+    sizes: &'a [BetSize],
+    stack: f64,
+}
+
+/// 벳을 받은 차례의 상황. `own`과 `theirs`는 이 스트리트에서 각자 건 칩이다.
+#[derive(Clone, Copy)]
+struct Facing {
+    player: Player,
+    own: f64,
+    theirs: f64,
+    raises: u32,
+}
+
+impl Betting<'_> {
+    /// 아직 아무도 벳하지 않은 `player`의 차례.
+    fn open(&self, player: Player) -> Node {
+        let check = match player {
+            Player::Oop => self.open(Player::Ip),
+            Player::Ip => showdown(0.0),
+        };
+        let bets = self.sizes.iter().map(|&size| match size {
+            BetSize::Pot(fraction) => (Action::Bet(fraction), fraction),
+            BetSize::AllIn => (Action::AllIn, self.stack),
+        });
+        let mut branches = vec![(Action::Check, check)];
+        branches.extend(self.wagers(bets, 0.0, |amount| Facing {
+            player: player.opponent(),
+            own: 0.0,
+            theirs: amount,
+            raises: 0,
+        }));
+        Decision::node(player, branches)
+    }
+
+    /// 벳이나 레이즈를 받은 차례.
+    fn facing(&self, at: Facing) -> Node {
+        let fold = Terminal::Fold {
+            folder: at.player,
+            stake: 0.5 + at.own,
+        };
+        let mut branches = vec![
+            (Action::Fold, Node::Terminal(fold)),
+            (Action::Call, showdown(at.theirs)),
+        ];
+        if at.raises < self.tree.raise_cap && at.theirs < self.stack {
+            let raises = self
+                .tree
+                .raise_sizes
+                .iter()
+                .map(|&multiple| (Action::Raise(multiple), multiple * at.theirs));
+            branches.extend(self.wagers(raises, at.theirs, |amount| Facing {
+                player: at.player.opponent(),
+                own: at.theirs,
+                theirs: amount,
+                raises: at.raises + 1,
+            }));
+        }
+        Decision::node(at.player, branches)
+    }
+
+    /// 벳·레이즈 후보마다의 가지. `amounts`는 거는 쪽이 이 스트리트에서 걸게 되는 총액이고,
+    /// `called`는 상대가 이미 건 칩, `facing`은 총액을 받아 그 벳을 받는 쪽의 상황을 만든다.
+    /// 스택을 넘거나 올인 전환 기준에 걸리면 올인이 되고, 액수가 같은 가지는 하나만 남긴다.
+    fn wagers(
+        &self,
+        amounts: impl Iterator<Item = (Action, f64)>,
+        called: f64,
+        facing: impl Fn(f64) -> Facing,
+    ) -> Vec<(Action, Node)> {
+        let mut used = Vec::new();
+        let mut branches = Vec::new();
+        for (action, amount) in amounts {
+            let pot_after = 1.0 + called + amount;
+            // 경계값이 부동소수점 오차로 어긋나지 않게 아주 작은 여유를 둔다.
+            let limit = self.tree.all_in_threshold * pot_after + 1e-9;
+            let (action, amount) = if self.stack - amount > limit {
+                (action, amount)
+            } else {
+                (Action::AllIn, self.stack)
+            };
+            if !used.contains(&amount) {
+                used.push(amount);
+                branches.push((action, self.facing(facing(amount))));
+            }
+        }
+        branches
+    }
+}
+
+/// 두 플레이어가 `matched`씩 건 쇼다운.
+fn showdown(matched: f64) -> Node {
+    Node::Terminal(Terminal::Showdown {
+        stake: 0.5 + matched,
+    })
 }

@@ -1,11 +1,13 @@
 //! 스팟 풀이와 결과 조회.
 
+use std::fmt;
+
 use crate::combo::Combo;
 use crate::dcfr::{self, Discount};
 use crate::exploitability::exploitability;
 use crate::river::RiverBoard;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
-use crate::tree::{Action, Node, river_tree};
+use crate::tree::{Action, Decision, Node, river_tree};
 use crate::values::{ComboValues, ZEROS};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
@@ -17,7 +19,7 @@ pub fn solve(config: &SpotConfig) -> Result<Solution, SpotError> {
     let river = RiverBoard::new(spot.board);
     let oop = initial_reach(spot.range(Player::Oop));
     let ip = initial_reach(spot.range(Player::Ip));
-    let mut root = river_tree(spot.bet);
+    let mut root = river_tree(&spot.bet_tree, spot.stack);
 
     let mut values = ZEROS;
     let mut iterations = 0;
@@ -62,6 +64,45 @@ fn initial_reach(range: &[(Combo, f32)]) -> ComboValues {
     reach
 }
 
+/// 액션 경로로 노드를 찾지 못한 오류. `step`은 1부터 센 단계 번호다.
+#[derive(Clone, PartialEq, Debug)]
+pub enum PathError {
+    /// `step`번째 단계가 그 지점에 없는 행동이다. 핸드가 이미 끝났으면 `available`은 비어 있다.
+    UnknownAction {
+        step: usize,
+        found: String,
+        available: Vec<Action>,
+    },
+    /// 경로는 맞지만 `step`번째 행동으로 핸드가 끝나 결정이 없다.
+    HandOver { step: usize },
+}
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PathError::UnknownAction {
+                step,
+                found,
+                available,
+            } => {
+                write!(f, "액션 경로의 {step}번째 단계 '{found}'은(는) ")?;
+                if available.is_empty() {
+                    return f
+                        .write_str("갈 수 없습니다. 그 앞에서 핸드가 끝나 가능한 액션이 없습니다");
+                }
+                let available: Vec<String> = available.iter().map(Action::to_string).collect();
+                write!(f, "없는 행동입니다. 가능한 액션: {}", available.join(", "))
+            }
+            PathError::HandOver { step } => write!(
+                f,
+                "액션 경로의 {step}번째 단계에서 핸드가 끝나 결정 노드가 없습니다"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PathError {}
+
 /// 풀이 결과. 전략은 모두 평균 전략이다.
 pub struct Solution {
     root: Node,
@@ -90,19 +131,40 @@ impl Solution {
     /// 없는 행동이 있거나 도착한 곳이 결정 노드가 아니면 `None`.
     pub fn node(&self, path: &[Action]) -> Option<NodeStrategy> {
         let mut node = &self.root;
-        for action in path {
-            let Node::Decision(decision) = node else {
-                return None;
-            };
-            let index = decision.actions.iter().position(|a| a == action)?;
-            node = &decision.children[index];
+        for &action in path {
+            node = node.child(|a| a == action)?;
         }
-        let Node::Decision(decision) = node else {
-            return None;
-        };
+        match node {
+            Node::Decision(decision) => Some(self.strategy(decision)),
+            Node::Terminal(_) => None,
+        }
+    }
 
+    /// `check/bet75`처럼 `/`로 구분한 액션 경로의 결정 노드 전략. 빈 문자열은 루트다.
+    /// 각 단계의 표기는 [`Action`]을 문자열로 쓴 것이다.
+    pub fn node_at(&self, path: &str) -> Result<NodeStrategy, PathError> {
+        let steps = path.split('/').filter(|_| !path.is_empty());
+        let mut node = &self.root;
+        let mut step = 0;
+        for found in steps {
+            step += 1;
+            node =
+                node.child(|a| a.to_string() == found)
+                    .ok_or_else(|| PathError::UnknownAction {
+                        step,
+                        found: found.to_string(),
+                        available: node.actions().to_vec(),
+                    })?;
+        }
+        match node {
+            Node::Decision(decision) => Ok(self.strategy(decision)),
+            Node::Terminal(_) => Err(PathError::HandOver { step }),
+        }
+    }
+
+    fn strategy(&self, decision: &Decision) -> NodeStrategy {
         let frequencies = decision.strategy_sum.frequencies();
-        Some(NodeStrategy {
+        NodeStrategy {
             player: decision.player,
             actions: decision.actions.clone(),
             combos: self
@@ -118,7 +180,7 @@ impl Solution {
                         .collect(),
                 })
                 .collect(),
-        })
+        }
     }
 }
 

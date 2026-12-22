@@ -1,7 +1,8 @@
 //! 경계 1(스팟 풀이 공개 인터페이스)의 리버 스팟 테스트.
 
 use gto_solver::{
-    Action, Card, Combo, NodeStrategy, Player, Range, Solution, SpotConfig, evaluate, solve,
+    Action, BetSize, BetTree, Card, Combo, NodeStrategy, Player, Range, Solution, SpotConfig,
+    evaluate, solve,
 };
 
 fn card(text: &str) -> Card {
@@ -34,6 +35,15 @@ const TOY_ANSWERS: [(f64, f64, f64); 4] = [
     (2.0, 0.4, 1.0 / 3.0),
 ];
 
+/// 리버 벳 크기가 `size` 하나뿐이고 레이즈가 없는 벳 트리.
+fn one_bet(size: f64) -> BetTree {
+    BetTree {
+        river: vec![BetSize::Pot(size)],
+        raise_cap: 0,
+        ..BetTree::default()
+    }
+}
+
 fn range(combos: &[Combo]) -> Range {
     combos.iter().copied().collect()
 }
@@ -45,7 +55,7 @@ fn toy_spot(oop_range: Vec<Combo>, ip_range: Vec<Combo>, bet_size: f64) -> SpotC
         ip_range: range(&ip_range),
         starting_pot: 100.0,
         effective_stack: 1000.0,
-        bet_size,
+        bet_tree: one_bet(bet_size),
         target_exploitability: 0.0001,
         max_iterations: 2_000,
     }
@@ -70,10 +80,16 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64, what: &str) {
     );
 }
 
-fn assert_toy_answer(betting: &NodeStrategy, facing_bet: &NodeStrategy, answer: (f64, f64, f64)) {
+/// `bet`은 트리에 하나뿐인 벳 액션이다.
+fn assert_toy_answer(
+    betting: &NodeStrategy,
+    facing_bet: &NodeStrategy,
+    bet: Action,
+    answer: (f64, f64, f64),
+) {
     let (bet_size, bluff_ratio, call_frequency) = answer;
-    let nut_bets = total(betting, &combos(NUTS), Action::Bet);
-    let bluff_bets = total(betting, &combos(BLUFFS), Action::Bet);
+    let nut_bets = total(betting, &combos(NUTS), bet);
+    let bluff_bets = total(betting, &combos(BLUFFS), bet);
     let catchers = combos(BLUFF_CATCHERS);
     let calls = total(facing_bet, &catchers, Action::Call);
 
@@ -99,9 +115,10 @@ fn toy_spot_matches_formula_when_oop_bets() {
 
         let root = solution.root();
         assert_eq!(root.player, Player::Oop);
-        let facing_bet = solution.node(&[Action::Bet]).unwrap();
+        let bet = Action::Bet(answer.0);
+        let facing_bet = solution.node(&[bet]).unwrap();
         assert_eq!(facing_bet.player, Player::Ip);
-        assert_toy_answer(&root, &facing_bet, answer);
+        assert_toy_answer(&root, &facing_bet, bet, answer);
     }
 }
 
@@ -112,8 +129,9 @@ fn toy_spot_matches_formula_when_ip_bets_after_check() {
         let solution = solve(&spot).unwrap();
 
         let after_check = solution.node(&[Action::Check]).unwrap();
-        let facing_bet = solution.node(&[Action::Check, Action::Bet]).unwrap();
-        assert_toy_answer(&after_check, &facing_bet, answer);
+        let bet = Action::Bet(answer.0);
+        let facing_bet = solution.node(&[Action::Check, bet]).unwrap();
+        assert_toy_answer(&after_check, &facing_bet, bet, answer);
     }
 }
 
@@ -129,7 +147,7 @@ fn blocker_spot() -> SpotConfig {
             .unwrap(),
         starting_pot: 100.0,
         effective_stack: 300.0,
-        bet_size: 0.75,
+        bet_tree: one_bet(0.75),
         target_exploitability: 0.0,
         max_iterations: 30,
     }
@@ -141,7 +159,10 @@ fn blocker_spot() -> SpotConfig {
 /// best response 가치의 합이 시작 팟을 넘는 만큼의 절반이 한 플레이어가 평균적으로 잃는 양이다.
 fn enumerated_exploitability(spot: &SpotConfig, solution: &Solution) -> f64 {
     let pot = spot.starting_pot;
-    let bet = pot * spot.bet_size;
+    let [BetSize::Pot(size)] = spot.bet_tree.river[..] else {
+        panic!("벳 크기가 하나인 트리만 비교한다");
+    };
+    let bet = pot * size;
     let rank = |combo: Combo| evaluate(spot.board.iter().copied().chain(combo.cards()).collect());
     let blocked = |a: Combo, b: Combo| a.overlaps(b.cards().into_iter().collect());
     // 각자 `matched`칩을 더 건 쇼다운에서 `hero`가 얻는 칩.
@@ -156,6 +177,7 @@ fn enumerated_exploitability(spot: &SpotConfig, solution: &Solution) -> f64 {
         f64::from(node.frequency(combo, action).unwrap())
     };
     use Action::*;
+    let bet_action = Bet(size);
 
     let (mut pairs, mut oop_value, mut ip_value) = (0.0, 0.0, 0.0);
     for (oop, oop_weight) in spot.oop_range.iter() {
@@ -164,10 +186,11 @@ fn enumerated_exploitability(spot: &SpotConfig, solution: &Solution) -> f64 {
             let weight = f64::from(ip_weight);
             pairs += f64::from(oop_weight) * weight;
             check_check += weight * frequency(&[Check], ip, Check) * showdown(oop, ip, 0.0);
-            call_after_check += weight * frequency(&[Check], ip, Bet) * showdown(oop, ip, bet);
+            call_after_check +=
+                weight * frequency(&[Check], ip, bet_action) * showdown(oop, ip, bet);
             bet_value += weight
-                * (frequency(&[Bet], ip, Fold) * pot
-                    + frequency(&[Bet], ip, Call) * showdown(oop, ip, bet));
+                * (frequency(&[bet_action], ip, Fold) * pot
+                    + frequency(&[bet_action], ip, Call) * showdown(oop, ip, bet));
         }
         oop_value += f64::from(oop_weight)
             * f64::max(check_check + f64::max(call_after_check, 0.0), bet_value);
@@ -179,9 +202,9 @@ fn enumerated_exploitability(spot: &SpotConfig, solution: &Solution) -> f64 {
             let check = weight * frequency(&[], oop, Check);
             check_check += check * showdown(ip, oop, 0.0);
             bet_value += check
-                * (frequency(&[Check, Bet], oop, Fold) * pot
-                    + frequency(&[Check, Bet], oop, Call) * showdown(ip, oop, bet));
-            call_value += weight * frequency(&[], oop, Bet) * showdown(ip, oop, bet);
+                * (frequency(&[Check, bet_action], oop, Fold) * pot
+                    + frequency(&[Check, bet_action], oop, Call) * showdown(ip, oop, bet));
+            call_value += weight * frequency(&[], oop, bet_action) * showdown(ip, oop, bet);
         }
         ip_value +=
             f64::from(ip_weight) * (f64::max(check_check, bet_value) + f64::max(call_value, 0.0));
@@ -239,7 +262,7 @@ fn default_target_exploitability_is_half_a_percent_of_the_pot() {
         ip_range: range(&combos(BLUFF_CATCHERS)),
         starting_pot: 100.0,
         effective_stack: 100.0,
-        bet_size: 1.0,
+        bet_tree: one_bet(1.0),
         ..SpotConfig::default()
     };
     assert_eq!(spot.target_exploitability, 0.005);
@@ -259,7 +282,10 @@ fn combos_overlapping_the_board_are_dropped() {
     let actual = solve(&with_board_cards).unwrap();
 
     assert_eq!(actual.root(), expected.root());
-    assert_eq!(actual.node(&[Action::Bet]), expected.node(&[Action::Bet]));
+    assert_eq!(
+        actual.node(&[Action::Bet(1.0)]),
+        expected.node(&[Action::Bet(1.0)])
+    );
     assert_eq!(actual.exploitability(), expected.exploitability());
 }
 
@@ -271,8 +297,9 @@ fn bet_larger_than_the_effective_stack_becomes_all_in() {
         ..toy_spot(polarized(), combos(BLUFF_CATCHERS), 3.0)
     };
     let solution = solve(&spot).unwrap();
-    let facing_bet = solution.node(&[Action::Bet]).unwrap();
-    assert_toy_answer(&solution.root(), &facing_bet, (1.0, 1.0 / 3.0, 0.5));
+    let facing_bet = solution.node(&[Action::AllIn]).unwrap();
+    let answer = (1.0, 1.0 / 3.0, 0.5);
+    assert_toy_answer(&solution.root(), &facing_bet, Action::AllIn, answer);
 }
 
 #[test]
@@ -284,8 +311,8 @@ fn solving_the_same_spot_twice_gives_identical_results() {
     for path in [
         &[][..],
         &[Action::Check],
-        &[Action::Bet],
-        &[Action::Check, Action::Bet],
+        &[Action::Bet(0.75)],
+        &[Action::Check, Action::Bet(0.75)],
     ] {
         assert_eq!(first.node(path).unwrap(), second.node(path).unwrap());
     }
@@ -297,10 +324,10 @@ fn solving_the_same_spot_twice_gives_identical_results() {
 fn node_is_none_when_the_path_does_not_lead_to_a_decision() {
     let solution = solve(&blocker_spot()).unwrap();
     assert!(solution.node(&[Action::Call]).is_none());
-    assert!(solution.node(&[Action::Bet, Action::Call]).is_none());
+    assert!(solution.node(&[Action::Bet(0.75), Action::Call]).is_none());
     assert!(
         solution
-            .node(&[Action::Bet, Action::Call, Action::Check])
+            .node(&[Action::Bet(0.75), Action::Call, Action::Check])
             .is_none()
     );
 }

@@ -1,6 +1,6 @@
 //! 잘못된 스팟 설정이 알맞은 오류를 내는지 확인한다.
 
-use gto_solver::{Card, Player, Range, SpotConfig, SpotError, solve};
+use gto_solver::{BetSize, Card, Player, Range, SpotConfig, SpotError, solve};
 
 fn card(text: &str) -> Card {
     text.parse().unwrap()
@@ -13,7 +13,6 @@ fn valid_spot() -> SpotConfig {
         ip_range: "AcAd".parse().unwrap(),
         starting_pot: 100.0,
         effective_stack: 100.0,
-        bet_size: 1.0,
         ..SpotConfig::default()
     }
 }
@@ -79,13 +78,36 @@ fn chips_and_bet_size_must_be_positive_and_finite() {
             SpotError::InvalidEffectiveStack(value)
         );
         assert_eq!(
-            error(|spot| spot.bet_size = value),
+            error(|spot| spot.bet_tree.river = vec![BetSize::Pot(value)]),
             SpotError::InvalidBetSize(value)
         );
     }
     assert!(matches!(
-        error(|spot| spot.bet_size = f64::NAN),
+        error(|spot| spot.bet_tree.river = vec![BetSize::Pot(f64::NAN)]),
         SpotError::InvalidBetSize(_)
+    ));
+}
+
+#[test]
+fn raise_sizes_must_be_at_least_double() {
+    // 첫 레이즈가 2배보다 작으면 최소 레이즈(상대가 올린 만큼 더 올리기)에 못 미친다.
+    for value in [1.5, -3.0, f64::INFINITY] {
+        assert_eq!(
+            error(|spot| spot.bet_tree.raise_sizes = vec![value]),
+            SpotError::InvalidRaiseSize(value)
+        );
+    }
+}
+
+#[test]
+fn all_in_threshold_must_not_be_negative() {
+    assert_eq!(
+        error(|spot| spot.bet_tree.all_in_threshold = -0.1),
+        SpotError::InvalidAllInThreshold(-0.1)
+    );
+    assert!(matches!(
+        error(|spot| spot.bet_tree.all_in_threshold = f64::NAN),
+        SpotError::InvalidAllInThreshold(_)
     ));
 }
 

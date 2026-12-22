@@ -5,6 +5,7 @@ use std::fmt;
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::range::Range;
+use crate::tree::{BetSize, BetTree};
 
 /// 헤즈업의 두 플레이어.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -13,6 +14,15 @@ pub enum Player {
     Oop,
     /// 나중에 행동하는 플레이어(In Position).
     Ip,
+}
+
+impl Player {
+    pub(crate) fn opponent(self) -> Player {
+        match self {
+            Player::Oop => Player::Ip,
+            Player::Ip => Player::Oop,
+        }
+    }
 }
 
 impl fmt::Display for Player {
@@ -37,14 +47,14 @@ pub struct SpotConfig {
     pub starting_pot: f64,
     /// 유효 스택(칩).
     pub effective_stack: f64,
-    /// 벳 크기. 팟 대비 비율이며 1.0이 팟 크기다. 유효 스택을 넘으면 올인이 된다.
-    pub bet_size: f64,
+    /// 유효 스택을 넘는 벳은 올인이 된다.
+    pub bet_tree: BetTree,
     /// 이 값 이하가 되면 멈춘다. 시작 팟 대비 비율이다.
     pub target_exploitability: f64,
     pub max_iterations: u32,
 }
 
-/// 풀이 설정만 채운 기본값이다. 보드, 레인지, 칩, 벳 크기는 비어 있어 직접 넣어야 한다.
+/// 벳 트리와 풀이 설정만 채운 기본값이다. 보드, 레인지, 칩은 비어 있어 직접 넣어야 한다.
 impl Default for SpotConfig {
     fn default() -> SpotConfig {
         SpotConfig {
@@ -53,7 +63,7 @@ impl Default for SpotConfig {
             ip_range: Range::default(),
             starting_pot: 0.0,
             effective_stack: 0.0,
-            bet_size: 0.0,
+            bet_tree: BetTree::default(),
             target_exploitability: 0.005,
             max_iterations: 10_000,
         }
@@ -73,6 +83,8 @@ pub enum SpotError {
     InvalidStartingPot(f64),
     InvalidEffectiveStack(f64),
     InvalidBetSize(f64),
+    InvalidRaiseSize(f64),
+    InvalidAllInThreshold(f64),
     InvalidTargetExploitability(f64),
     ZeroMaxIterations,
 }
@@ -101,6 +113,12 @@ impl fmt::Display for SpotError {
             SpotError::InvalidBetSize(value) => {
                 write!(f, "벳 크기는 0보다 커야 합니다: {value}")
             }
+            SpotError::InvalidRaiseSize(value) => {
+                write!(f, "레이즈 크기는 2배 이상이어야 합니다: {value}")
+            }
+            SpotError::InvalidAllInThreshold(value) => {
+                write!(f, "올인 전환 비율은 0 이상이어야 합니다: {value}")
+            }
             SpotError::InvalidTargetExploitability(value) => {
                 write!(f, "목표 exploitability는 0 이상이어야 합니다: {value}")
             }
@@ -117,8 +135,9 @@ pub(crate) struct Spot {
     /// 보드와 겹치는 콤보를 뺀 레인지.
     oop_range: Vec<(Combo, f32)>,
     ip_range: Vec<(Combo, f32)>,
-    /// 유효 스택을 넘지 않는 벳. 시작 팟 대비 비율이다.
-    pub(crate) bet: f64,
+    pub(crate) bet_tree: BetTree,
+    /// 유효 스택. 시작 팟 대비 비율이다.
+    pub(crate) stack: f64,
     pub(crate) target_exploitability: f64,
     pub(crate) max_iterations: u32,
 }
@@ -132,8 +151,24 @@ impl Spot {
         if !positive(config.effective_stack) {
             return Err(SpotError::InvalidEffectiveStack(config.effective_stack));
         }
-        if !positive(config.bet_size) {
-            return Err(SpotError::InvalidBetSize(config.bet_size));
+        let tree = &config.bet_tree;
+        for &size in tree.flop.iter().chain(&tree.turn).chain(&tree.river) {
+            if let BetSize::Pot(fraction) = size
+                && !positive(fraction)
+            {
+                return Err(SpotError::InvalidBetSize(fraction));
+            }
+        }
+        if let Some(&multiple) = tree
+            .raise_sizes
+            .iter()
+            .find(|multiple| !(multiple.is_finite() && **multiple >= 2.0))
+        {
+            return Err(SpotError::InvalidRaiseSize(multiple));
+        }
+        let threshold = tree.all_in_threshold;
+        if !(threshold.is_finite() && threshold >= 0.0) {
+            return Err(SpotError::InvalidAllInThreshold(threshold));
         }
         let target_exploitability = config.target_exploitability;
         if !(target_exploitability.is_finite() && target_exploitability >= 0.0) {
@@ -160,9 +195,8 @@ impl Spot {
             board,
             oop_range,
             ip_range,
-            bet: config
-                .bet_size
-                .min(config.effective_stack / config.starting_pot),
+            bet_tree: tree.clone(),
+            stack: config.effective_stack / config.starting_pot,
             target_exploitability,
             max_iterations: config.max_iterations,
         })

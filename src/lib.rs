@@ -18,6 +18,6 @@ pub use card::{Card, CardSet, ParseCardError};
 pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
 pub use range::{ParseRangeError, Range, RangeErrorKind};
-pub use solution::{ComboStrategy, NodeStrategy, Solution, solve};
+pub use solution::{ComboStrategy, NodeStrategy, PathError, Solution, solve};
 pub use spot::{Player, SpotConfig, SpotError};
-pub use tree::Action;
+pub use tree::{Action, BetSize, BetTree};

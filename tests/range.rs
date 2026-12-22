@@ -1,6 +1,6 @@
 //! 경계 1(스팟 풀이 공개 인터페이스)로 확인하는 레인지 문법.
 
-use gto_solver::{Action, Card, Range, SpotConfig, solve};
+use gto_solver::{Card, Range, SpotConfig, solve};
 
 fn card(text: &str) -> Card {
     text.parse().unwrap()
@@ -15,7 +15,6 @@ fn root_combos_on(board: &str, range: &str) -> Vec<(String, f32)> {
         ip_range: "3c2d".parse().unwrap(),
         starting_pot: 100.0,
         effective_stack: 100.0,
-        bet_size: 1.0,
         max_iterations: 1,
         ..SpotConfig::default()
     };
@@ -121,11 +120,10 @@ fn board_cards_are_dropped_from_the_ip_range_too() {
         ip_range: "AA:0.5".parse().unwrap(),
         starting_pot: 100.0,
         effective_stack: 100.0,
-        bet_size: 1.0,
         max_iterations: 1,
         ..SpotConfig::default()
     };
-    let after_check = solve(&spot).unwrap().node(&[Action::Check]).unwrap();
+    let after_check = solve(&spot).unwrap().node_at("check").unwrap();
     assert_eq!(after_check.combos.len(), 3);
     assert!(after_check.combos.iter().all(|c| c.weight == 0.5));
 }
