@@ -53,11 +53,11 @@ pub fn solve(config: &SpotConfig) -> Result<Solution, SpotError> {
     })
 }
 
-/// 루트에서의 도달 확률. 레인지에 든 콤보는 1, 나머지는 0이다.
-fn initial_reach(range: &[Combo]) -> ComboValues {
+/// 루트에서의 도달 확률. 레인지에 든 콤보는 그 가중치, 나머지는 0이다.
+fn initial_reach(range: &[(Combo, f32)]) -> ComboValues {
     let mut reach = ZEROS;
-    for combo in range {
-        reach[combo.index()] = 1.0;
+    for &(combo, weight) in range {
+        reach[combo.index()] = f64::from(weight);
     }
     reach
 }
@@ -109,8 +109,9 @@ impl Solution {
                 .spot
                 .range(decision.player)
                 .iter()
-                .map(|&combo| ComboStrategy {
+                .map(|&(combo, weight)| ComboStrategy {
                     combo,
+                    weight,
                     frequencies: frequencies
                         .iter()
                         .map(|row| row[combo.index()] as f32)
@@ -136,6 +137,8 @@ pub struct NodeStrategy {
 #[derive(Clone, PartialEq, Debug)]
 pub struct ComboStrategy {
     pub combo: Combo,
+    /// 시작 레인지의 가중치. 이 노드까지의 행동 빈도는 곱하지 않은 값이다.
+    pub weight: f32,
     /// `NodeStrategy::actions`와 같은 순서다.
     pub frequencies: Vec<f32>,
 }

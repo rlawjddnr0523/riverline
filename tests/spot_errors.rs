@@ -1,20 +1,16 @@
 //! 잘못된 스팟 설정이 알맞은 오류를 내는지 확인한다.
 
-use gto_solver::{Card, Combo, Player, SpotConfig, SpotError, solve};
+use gto_solver::{Card, Player, Range, SpotConfig, SpotError, solve};
 
 fn card(text: &str) -> Card {
     text.parse().unwrap()
 }
 
-fn combo(text: &str) -> Combo {
-    Combo::new(card(&text[..2]), card(&text[2..])).unwrap()
-}
-
 fn valid_spot() -> SpotConfig {
     SpotConfig {
         board: ["Qh", "Qd", "8s", "5c", "2h"].map(card).to_vec(),
-        oop_range: vec![combo("8h8d"), combo("7c6c")],
-        ip_range: vec![combo("AcAd")],
+        oop_range: "8h8d,7c6c".parse().unwrap(),
+        ip_range: "AcAd".parse().unwrap(),
         starting_pot: 100.0,
         effective_stack: 100.0,
         bet_size: 1.0,
@@ -51,24 +47,13 @@ fn board_cards_must_be_distinct() {
 }
 
 #[test]
-fn a_combo_can_appear_only_once_in_a_range() {
-    assert_eq!(
-        error(|spot| spot.ip_range.push(combo("AdAc"))),
-        SpotError::DuplicateCombo {
-            player: Player::Ip,
-            combo: combo("AcAd"),
-        }
-    );
-}
-
-#[test]
 fn ranges_must_have_a_combo_left_after_removing_board_cards() {
     assert_eq!(
-        error(|spot| spot.oop_range.clear()),
+        error(|spot| spot.oop_range = Range::default()),
         SpotError::EmptyRange(Player::Oop)
     );
     assert_eq!(
-        error(|spot| spot.ip_range = vec![combo("QhAs")]),
+        error(|spot| spot.ip_range = "QhAs".parse().unwrap()),
         SpotError::EmptyRange(Player::Ip)
     );
 }
@@ -77,7 +62,7 @@ fn ranges_must_have_a_combo_left_after_removing_board_cards() {
 fn ranges_must_allow_at_least_one_deal() {
     // 두 플레이어가 모두 Ac를 들 수는 없다.
     assert_eq!(
-        error(|spot| spot.oop_range = vec![combo("AcKc")]),
+        error(|spot| spot.oop_range = "AcKc".parse().unwrap()),
         SpotError::NoPossibleDeal
     );
 }
@@ -124,7 +109,4 @@ fn stopping_rule_must_be_usable() {
 fn errors_name_the_offending_cards_in_their_message() {
     let duplicate_card = error(|spot| spot.board[4] = card("Qh"));
     assert!(duplicate_card.to_string().contains("Qh"));
-
-    let duplicate_combo = error(|spot| spot.ip_range.push(combo("AdAc")));
-    assert!(duplicate_combo.to_string().contains("AdAc"));
 }

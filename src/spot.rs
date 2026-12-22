@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
+use crate::range::Range;
 
 /// 헤즈업의 두 플레이어.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -29,9 +30,9 @@ pub struct SpotConfig {
     /// 리버까지 고정된 보드 5장.
     pub board: Vec<Card>,
     /// OOP의 레인지. 보드와 겹치는 콤보는 풀 때 빠진다.
-    pub oop_range: Vec<Combo>,
+    pub oop_range: Range,
     /// IP의 레인지. 보드와 겹치는 콤보는 풀 때 빠진다.
-    pub ip_range: Vec<Combo>,
+    pub ip_range: Range,
     /// 시작 팟(칩).
     pub starting_pot: f64,
     /// 유효 스택(칩).
@@ -48,8 +49,8 @@ impl Default for SpotConfig {
     fn default() -> SpotConfig {
         SpotConfig {
             board: Vec::new(),
-            oop_range: Vec::new(),
-            ip_range: Vec::new(),
+            oop_range: Range::default(),
+            ip_range: Range::default(),
             starting_pot: 0.0,
             effective_stack: 0.0,
             bet_size: 0.0,
@@ -65,10 +66,6 @@ pub enum SpotError {
     /// 보드가 5장이 아니다.
     BoardSize(usize),
     DuplicateBoardCard(Card),
-    DuplicateCombo {
-        player: Player,
-        combo: Combo,
-    },
     /// 보드와 겹치는 콤보를 빼고 나면 레인지에 남는 콤보가 없다.
     EmptyRange(Player),
     /// 모든 콤보 쌍이 카드를 공유해서 두 레인지가 함께 나올 수 없다.
@@ -88,9 +85,6 @@ impl fmt::Display for SpotError {
             }
             SpotError::DuplicateBoardCard(card) => {
                 write!(f, "보드에 {card}가 두 번 이상 있습니다")
-            }
-            SpotError::DuplicateCombo { player, combo } => {
-                write!(f, "{player} 레인지에 콤보 {combo}가 두 번 이상 있습니다")
             }
             SpotError::EmptyRange(player) => {
                 write!(f, "{player} 레인지에 보드와 겹치지 않는 콤보가 없습니다")
@@ -121,8 +115,8 @@ impl std::error::Error for SpotError {}
 pub(crate) struct Spot {
     pub(crate) board: CardSet,
     /// 보드와 겹치는 콤보를 뺀 레인지.
-    oop_range: Vec<Combo>,
-    ip_range: Vec<Combo>,
+    oop_range: Vec<(Combo, f32)>,
+    ip_range: Vec<(Combo, f32)>,
     /// 유효 스택을 넘지 않는 벳. 시작 팟 대비 비율이다.
     pub(crate) bet: f64,
     pub(crate) target_exploitability: f64,
@@ -154,9 +148,9 @@ impl Spot {
         let board = river_board(&config.board)?;
         let oop_range = playable_range(Player::Oop, &config.oop_range, board)?;
         let ip_range = playable_range(Player::Ip, &config.ip_range, board)?;
-        let can_be_dealt = oop_range.iter().any(|oop| {
+        let can_be_dealt = oop_range.iter().any(|(oop, _)| {
             let oop_cards = oop.cards().into_iter().collect();
-            ip_range.iter().any(|ip| !ip.overlaps(oop_cards))
+            ip_range.iter().any(|(ip, _)| !ip.overlaps(oop_cards))
         });
         if !can_be_dealt {
             return Err(SpotError::NoPossibleDeal);
@@ -174,7 +168,7 @@ impl Spot {
         })
     }
 
-    pub(crate) fn range(&self, player: Player) -> &[Combo] {
+    pub(crate) fn range(&self, player: Player) -> &[(Combo, f32)] {
         match player {
             Player::Oop => &self.oop_range,
             Player::Ip => &self.ip_range,
@@ -196,22 +190,15 @@ fn river_board(cards: &[Card]) -> Result<CardSet, SpotError> {
     Ok(board)
 }
 
-/// 중복 콤보가 없는지 확인하고, 보드와 겹치는 콤보를 뺀다.
+/// 보드와 겹치는 콤보를 뺀다.
 fn playable_range(
     player: Player,
-    range: &[Combo],
+    range: &Range,
     board: CardSet,
-) -> Result<Vec<Combo>, SpotError> {
-    let mut seen = [false; Combo::COUNT];
-    for &combo in range {
-        if std::mem::replace(&mut seen[combo.index()], true) {
-            return Err(SpotError::DuplicateCombo { player, combo });
-        }
-    }
-    let playable: Vec<Combo> = range
+) -> Result<Vec<(Combo, f32)>, SpotError> {
+    let playable: Vec<(Combo, f32)> = range
         .iter()
-        .copied()
-        .filter(|combo| !combo.overlaps(board))
+        .filter(|(combo, _)| !combo.overlaps(board))
         .collect();
     if playable.is_empty() {
         return Err(SpotError::EmptyRange(player));

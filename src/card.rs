@@ -3,8 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-const RANKS: &[u8; 13] = b"23456789TJQKA";
-const SUITS: &[u8; 4] = b"cdhs";
+pub(crate) const RANKS: &[u8; 13] = b"23456789TJQKA";
+pub(crate) const SUITS: &[u8; 4] = b"cdhs";
 
 /// 카드 한 장. 인덱스는 `랭크 * 4 + 수트`로 0..52이다.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]

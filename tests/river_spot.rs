@@ -1,7 +1,7 @@
 //! 경계 1(스팟 풀이 공개 인터페이스)의 리버 스팟 테스트.
 
 use gto_solver::{
-    Action, Card, Combo, NodeStrategy, Player, Solution, SpotConfig, evaluate, solve,
+    Action, Card, Combo, NodeStrategy, Player, Range, Solution, SpotConfig, evaluate, solve,
 };
 
 fn card(text: &str) -> Card {
@@ -34,11 +34,15 @@ const TOY_ANSWERS: [(f64, f64, f64); 4] = [
     (2.0, 0.4, 1.0 / 3.0),
 ];
 
+fn range(combos: &[Combo]) -> Range {
+    combos.iter().copied().collect()
+}
+
 fn toy_spot(oop_range: Vec<Combo>, ip_range: Vec<Combo>, bet_size: f64) -> SpotConfig {
     SpotConfig {
         board: cards(TOY_BOARD),
-        oop_range,
-        ip_range,
+        oop_range: range(&oop_range),
+        ip_range: range(&ip_range),
         starting_pot: 100.0,
         effective_stack: 1000.0,
         bet_size,
@@ -117,8 +121,12 @@ fn toy_spot_matches_formula_when_ip_bets_after_check() {
 fn blocker_spot() -> SpotConfig {
     SpotConfig {
         board: cards("Ks Td 7h 4c 2s"),
-        oop_range: combos("AsKh AhKd KdQd TsTh 9s8s 7c7d AsAd QhJh 6s5s AcQc"),
-        ip_range: combos("AsKh AhKd KdQc ThTc 8h8d AsQs JsJh 9s8s 6s5s QhJh"),
+        oop_range: "AsKh,AhKd:0.3,KdQd,TsTh,9s8s:0.5,7c7d,AsAd,QhJh:0.8,6s5s,AcQc"
+            .parse()
+            .unwrap(),
+        ip_range: "AsKh,AhKd,KdQc:0.6,ThTc,8h8d:0.2,AsQs,JsJh,9s8s,6s5s:0.9,QhJh"
+            .parse()
+            .unwrap(),
         starting_pot: 100.0,
         effective_stack: 300.0,
         bet_size: 0.75,
@@ -150,28 +158,33 @@ fn enumerated_exploitability(spot: &SpotConfig, solution: &Solution) -> f64 {
     use Action::*;
 
     let (mut pairs, mut oop_value, mut ip_value) = (0.0, 0.0, 0.0);
-    for &oop in &spot.oop_range {
+    for (oop, oop_weight) in spot.oop_range.iter() {
         let (mut check_check, mut call_after_check, mut bet_value) = (0.0, 0.0, 0.0);
-        for &ip in spot.ip_range.iter().filter(|&&ip| !blocked(oop, ip)) {
-            pairs += 1.0;
-            check_check += frequency(&[Check], ip, Check) * showdown(oop, ip, 0.0);
-            call_after_check += frequency(&[Check], ip, Bet) * showdown(oop, ip, bet);
-            bet_value += frequency(&[Bet], ip, Fold) * pot
-                + frequency(&[Bet], ip, Call) * showdown(oop, ip, bet);
+        for (ip, ip_weight) in spot.ip_range.iter().filter(|&(ip, _)| !blocked(oop, ip)) {
+            let weight = f64::from(ip_weight);
+            pairs += f64::from(oop_weight) * weight;
+            check_check += weight * frequency(&[Check], ip, Check) * showdown(oop, ip, 0.0);
+            call_after_check += weight * frequency(&[Check], ip, Bet) * showdown(oop, ip, bet);
+            bet_value += weight
+                * (frequency(&[Bet], ip, Fold) * pot
+                    + frequency(&[Bet], ip, Call) * showdown(oop, ip, bet));
         }
-        oop_value += f64::max(check_check + f64::max(call_after_check, 0.0), bet_value);
+        oop_value += f64::from(oop_weight)
+            * f64::max(check_check + f64::max(call_after_check, 0.0), bet_value);
     }
-    for &ip in &spot.ip_range {
+    for (ip, ip_weight) in spot.ip_range.iter() {
         let (mut check_check, mut bet_value, mut call_value) = (0.0, 0.0, 0.0);
-        for &oop in spot.oop_range.iter().filter(|&&oop| !blocked(oop, ip)) {
-            let check = frequency(&[], oop, Check);
+        for (oop, oop_weight) in spot.oop_range.iter().filter(|&(oop, _)| !blocked(oop, ip)) {
+            let weight = f64::from(oop_weight);
+            let check = weight * frequency(&[], oop, Check);
             check_check += check * showdown(ip, oop, 0.0);
             bet_value += check
                 * (frequency(&[Check, Bet], oop, Fold) * pot
                     + frequency(&[Check, Bet], oop, Call) * showdown(ip, oop, bet));
-            call_value += frequency(&[], oop, Bet) * showdown(ip, oop, bet);
+            call_value += weight * frequency(&[], oop, Bet) * showdown(ip, oop, bet);
         }
-        ip_value += f64::max(check_check, bet_value) + f64::max(call_value, 0.0);
+        ip_value +=
+            f64::from(ip_weight) * (f64::max(check_check, bet_value) + f64::max(call_value, 0.0));
     }
     ((oop_value + ip_value) / pairs - pot) / 2.0 / pot
 }
@@ -222,8 +235,8 @@ fn stops_at_max_iterations_when_target_is_not_reached() {
 fn default_target_exploitability_is_half_a_percent_of_the_pot() {
     let spot = SpotConfig {
         board: cards(TOY_BOARD),
-        oop_range: polarized(),
-        ip_range: combos(BLUFF_CATCHERS),
+        oop_range: range(&polarized()),
+        ip_range: range(&combos(BLUFF_CATCHERS)),
         starting_pot: 100.0,
         effective_stack: 100.0,
         bet_size: 1.0,
