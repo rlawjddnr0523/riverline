@@ -1,5 +1,7 @@
 //! 콤보(홀카드 두 장) 1,326개의 고정 인덱스.
 
+use std::fmt;
+
 use crate::card::{Card, CardSet};
 
 /// 홀카드 두 장. 카드 인덱스가 `low < high`일 때 인덱스는 `high * (high - 1) / 2 + low`다.
@@ -47,5 +49,12 @@ impl Combo {
     /// 보드 등 주어진 카드와 하나라도 겹치는지 판정한다.
     pub fn overlaps(self, cards: CardSet) -> bool {
         cards.contains(self.low) || cards.contains(self.high)
+    }
+}
+
+/// 높은 카드부터 쓴다. 예: `AsKh`.
+impl fmt::Display for Combo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.high, self.low)
     }
 }

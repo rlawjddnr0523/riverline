@@ -10,3 +10,7 @@ publish = false
 [profile.release]
 lto = true
 codegen-units = 1
+
+# 풀이 테스트가 수천 번 반복하므로 최적화해서 돌린다. debug_assert는 그대로 켜져 있다.
+[profile.test]
+opt-level = 3

@@ -4,8 +4,18 @@
 
 mod card;
 mod combo;
+mod dcfr;
 mod evaluator;
+mod exploitability;
+mod river;
+mod solution;
+mod spot;
+mod tree;
+mod values;
 
 pub use card::{Card, CardSet, ParseCardError};
 pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
+pub use solution::{ComboStrategy, NodeStrategy, Solution, solve};
+pub use spot::{Player, SpotConfig, SpotError};
+pub use tree::Action;
