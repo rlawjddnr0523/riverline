@@ -14,10 +14,10 @@ mod spot;
 mod tree;
 mod values;
 
-pub use card::{Card, CardSet, ParseCardError};
+pub use card::{Card, CardSet, ParseCardError, parse_cards};
 pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
 pub use range::{ParseRangeError, Range, RangeErrorKind};
-pub use solution::{ComboStrategy, NodeStrategy, PathError, Solution, solve};
+pub use solution::{ComboStrategy, NodeStrategy, PathError, Solution, solve, solve_with_progress};
 pub use spot::{Player, SpotConfig, SpotError};
 pub use tree::{Action, BetSize, BetTree};

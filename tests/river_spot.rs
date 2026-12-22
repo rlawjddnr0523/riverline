@@ -2,7 +2,7 @@
 
 use gto_solver::{
     Action, BetSize, BetTree, Card, Combo, NodeStrategy, Player, Range, Solution, SpotConfig,
-    evaluate, solve,
+    evaluate, solve, solve_with_progress,
 };
 
 fn card(text: &str) -> Card {
@@ -329,5 +329,22 @@ fn node_is_none_when_the_path_does_not_lead_to_a_decision() {
         solution
             .node(&[Action::Bet(0.75), Action::Call, Action::Check])
             .is_none()
+    );
+}
+
+#[test]
+fn progress_is_reported_periodically_until_the_final_result() {
+    let spot = toy_spot(polarized(), combos(BLUFF_CATCHERS), 1.0);
+    let mut reports = Vec::new();
+    let solution = solve_with_progress(&spot, |iterations, exploitability| {
+        reports.push((iterations, exploitability));
+    })
+    .unwrap();
+
+    assert!(reports.len() > 1, "{reports:?}");
+    assert!(reports.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert_eq!(
+        reports.last(),
+        Some(&(solution.iterations(), solution.exploitability()))
     );
 }

@@ -63,6 +63,15 @@ impl FromStr for Card {
     }
 }
 
+/// `Ks7d2c`처럼 붙여 쓴 카드 목록을 읽는다. 공백은 모두 무시한다.
+pub fn parse_cards(text: &str) -> Result<Vec<Card>, ParseCardError> {
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    chars
+        .chunks(2)
+        .map(|pair| String::from_iter(pair).parse())
+        .collect()
+}
+
 impl fmt::Display for Card {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let rank = RANKS[self.rank() as usize] as char;

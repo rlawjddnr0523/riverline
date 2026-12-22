@@ -15,6 +15,15 @@ const CHECK_INTERVAL: u32 = 10;
 
 /// 스팟을 DCFR로 푼다. 목표 exploitability 이하가 되거나 최대 반복 횟수에 닿으면 멈춘다.
 pub fn solve(config: &SpotConfig) -> Result<Solution, SpotError> {
+    solve_with_progress(config, |_, _| {})
+}
+
+/// [`solve`]와 같고, exploitability를 계산할 때마다 `progress`에 반복 횟수와 그 값을 알린다.
+/// 마지막 호출의 값이 결과의 값이다.
+pub fn solve_with_progress(
+    config: &SpotConfig,
+    mut progress: impl FnMut(u32, f64),
+) -> Result<Solution, SpotError> {
     let spot = Spot::new(config)?;
     let river = RiverBoard::new(spot.board);
     let oop = initial_reach(spot.range(Player::Oop));
@@ -41,6 +50,7 @@ pub fn solve(config: &SpotConfig) -> Result<Solution, SpotError> {
         let is_last = iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
             let exploitability = exploitability(&root, &river, &oop, &ip);
+            progress(iterations, exploitability);
             if is_last || exploitability <= spot.target_exploitability {
                 break exploitability;
             }
