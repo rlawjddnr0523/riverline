@@ -2,6 +2,8 @@
 //!
 //! 여기서는 JSON 변환만 하고, 로직은 모두 라이브러리에 둔다.
 
+mod progress_line;
+
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::Write;
@@ -10,7 +12,7 @@ use std::process::ExitCode;
 
 use gto_solver::{
     BetSize, BetTree, NodeStrategy, Player, Solution, SpotConfig, TreeEstimate, estimate,
-    parse_cards, solve_with_progress,
+    parse_cards, solve_observed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,14 +67,10 @@ fn run(path: &Path, output: Output) -> Result<(), Box<dyn Error>> {
     if let Output::Estimate = output {
         return print_json(&EstimateJson::from(tree));
     }
-    let solution = solve_with_progress(&spot, |iterations, exploitability| {
-        // 진행 상황은 참고용이라 표준 오류가 닫혀 있어도 풀이를 계속한다.
-        let _ = writeln!(
-            std::io::stderr(),
-            "반복 {iterations}: exploitability {:.4}% (시작 팟 대비)",
-            exploitability * 100.0
-        );
-    })?;
+    let mut display = progress_line::Display::start(spot.target_exploitability, &spot.board);
+    let solution = solve_observed(&spot, |event| display.show(event));
+    display.finish();
+    let solution = solution?;
     match output {
         Output::Node(node) => print_json(&NodeJson::from(solution.node_at(node)?)),
         _ => print_json(&OutputJson::new(&solution, &tree)),

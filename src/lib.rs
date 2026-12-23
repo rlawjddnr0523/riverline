@@ -20,8 +20,8 @@ pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
 pub use range::{ParseRangeError, Range, RangeErrorKind};
 pub use solution::{
-    ComboStrategy, NodeStrategy, PathError, Solution, TreeEstimate, estimate, solve,
-    solve_with_progress,
+    ComboStrategy, FirstChoice, NodeStrategy, PathError, Progress, Solution, TreeEstimate,
+    estimate, solve, solve_observed, solve_with_progress,
 };
 pub use spot::{Player, SpotConfig, SpotError};
 pub use tree::{Action, BetSize, BetTree};

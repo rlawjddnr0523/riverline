@@ -13,7 +13,7 @@ use crate::exploitability::{Play, exploitability, node_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
 use crate::tree::{Action, Decision, Layout, Node, TreeSize, game_tree};
-use crate::values::{ComboValues, ZEROS, product};
+use crate::values::{ComboValues, ZEROS, dot, product};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
 const CHECK_INTERVAL: u32 = 10;
@@ -28,6 +28,49 @@ pub fn solve(config: &SpotConfig) -> Result<Solution, SpotError> {
 pub fn solve_with_progress(
     config: &SpotConfig,
     mut progress: impl FnMut(u32, f64),
+) -> Result<Solution, SpotError> {
+    solve_observed(config, |event| {
+        if let Progress::Checked {
+            iterations,
+            exploitability,
+            ..
+        } = event
+        {
+            progress(iterations, exploitability);
+        }
+    })
+}
+
+/// 풀이 중에 일어난 일.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Progress<'a> {
+    /// 반복 하나를 마쳤다. `iterations`는 지금까지 마친 횟수다.
+    Iterated { iterations: u32 },
+    /// exploitability를 계산했다. 같은 반복의 [`Progress::Iterated`] 다음에 온다.
+    Checked {
+        iterations: u32,
+        exploitability: f64,
+        /// 지금까지의 평균 전략으로 본 첫 선택.
+        first_choice: &'a FirstChoice,
+    },
+}
+
+/// 루트에서 내려가며 처음으로 행동을 둘 이상 고를 수 있는 결정의 평균 전략. 동크 벳이 막혀
+/// OOP가 체크만 할 수 있으면 그다음 IP의 결정이다.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FirstChoice {
+    pub player: Player,
+    pub actions: Vec<Action>,
+    /// [`NodeStrategy::average_frequencies`]와 같다.
+    pub average_frequencies: Vec<f32>,
+    /// 콤보마다의 액션 빈도. `actions`와 같은 순서다.
+    pub combos: Vec<(Combo, Vec<f32>)>,
+}
+
+/// [`solve`]와 같고, 반복을 마칠 때마다와 exploitability를 계산할 때마다 `observe`에 알린다.
+pub fn solve_observed(
+    config: &SpotConfig,
+    mut observe: impl FnMut(Progress<'_>),
 ) -> Result<Solution, SpotError> {
     let started = Instant::now();
     let spot = Spot::new(config)?;
@@ -63,11 +106,16 @@ pub fn solve_with_progress(
         });
 
         update_time += update_started.elapsed();
+        observe(Progress::Iterated { iterations });
 
         let is_last = iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
             let exploitability = pool.install(|| exploitability(&root, &board, &layout, &oop, &ip));
-            progress(iterations, exploitability);
+            observe(Progress::Checked {
+                iterations,
+                exploitability,
+                first_choice: &first_choice(&root, &board, &layout, &spot),
+            });
             if is_last || exploitability <= spot.target_exploitability {
                 break exploitability;
             }
@@ -98,6 +146,62 @@ fn thread_pool(threads: usize) -> ThreadPool {
         .stack_size(STACK_SIZE)
         .build()
         .expect("운영체제가 풀이 스레드를 만들지 못했습니다")
+}
+
+/// [`FirstChoice`]를 만든다. 트리를 순회하지 않아 반복에 비하면 거의 시간이 들지 않는다.
+fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> FirstChoice {
+    let mut node = root;
+    let decision = loop {
+        let Node::Decision(decision) = node else {
+            unreachable!("첫 스트리트에는 둘 이상 고를 수 있는 결정이 있다");
+        };
+        // 고를 것이 하나뿐인 결정은 빈도가 1이라 도달 확률을 바꾸지 않는다. 체크만 할 수
+        // 있는 것은 OOP의 첫 차례뿐이고, 그다음 IP는 언제나 벳을 고를 수 있거나 체크한다.
+        match decision.children.as_slice() {
+            [only @ Node::Decision(_)] => node = only,
+            _ => break decision,
+        }
+    };
+    let player = decision.player;
+    let combos = layout.combos(player);
+    let frequencies = decision
+        .strategy_sum
+        .frequencies(decision.actions.len(), combos);
+    let opponent = match player {
+        Player::Oop => Player::Ip,
+        Player::Ip => Player::Oop,
+    };
+    let mut compatible = ZEROS;
+    board.compatible_reach(&initial_reach(spot.range(opponent)), &mut compatible);
+    let pairs = product(&initial_reach(spot.range(player)), &compatible);
+    FirstChoice {
+        player,
+        actions: decision.actions.clone(),
+        average_frequencies: weighted_frequencies(&frequencies, &pairs),
+        combos: spot
+            .range(player)
+            .iter()
+            .map(|&(combo, _)| {
+                let row = frequencies.iter().map(|row| row[combo.index()] as f32);
+                (combo, row.collect())
+            })
+            .collect(),
+    }
+}
+
+/// 콤보마다 `weights`로 가중한 액션별 평균 빈도. 가중치 합이 0이면 모두 0이다.
+fn weighted_frequencies(frequencies: &[ComboValues], weights: &ComboValues) -> Vec<f32> {
+    let total: f64 = weights.iter().sum();
+    frequencies
+        .iter()
+        .map(|row| {
+            if total > 0.0 {
+                (dot(row, weights) / total) as f32
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// `board` 다음에 카드가 깔리는 스트리트의 이름.
@@ -367,8 +471,6 @@ impl Solution {
 
         // 콤보와 상대 콤보의 조합이 이 노드에 올 확률이다.
         let pairs = product(reach, &compatible);
-        let mut total = 0.0;
-        let mut sums = vec![0.0; frequencies.len()];
         let combos: Vec<ComboStrategy> = self
             .spot
             .range(player)
@@ -376,10 +478,6 @@ impl Solution {
             .filter(|(combo, _)| !combo.overlaps(at.cards))
             .map(|&(combo, weight)| {
                 let i = combo.index();
-                total += pairs[i];
-                for (sum, row) in sums.iter_mut().zip(&frequencies) {
-                    *sum += pairs[i] * row[i];
-                }
                 // 맞붙을 상대 콤보가 없으면 EV와 에퀴티는 정해지지 않는다.
                 let against = (compatible[i] > 0.0).then_some(compatible[i]);
                 // 노드 가치는 시작 팟의 절반을 낸 것으로 보고 손익을 센다. 여기에 그 절반과
@@ -402,16 +500,7 @@ impl Solution {
         NodeStrategy {
             player,
             actions: decision.actions.clone(),
-            average_frequencies: sums
-                .iter()
-                .map(|sum| {
-                    if total > 0.0 {
-                        (sum / total) as f32
-                    } else {
-                        0.0
-                    }
-                })
-                .collect(),
+            average_frequencies: weighted_frequencies(&frequencies, &pairs),
             combos,
         }
     }
