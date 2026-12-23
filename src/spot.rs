@@ -142,6 +142,8 @@ pub(crate) struct Spot {
     ip_range: Vec<(Combo, f32)>,
     pub(crate) bet_tree: BetTree,
     pub(crate) previous_aggressor: Option<Player>,
+    /// 시작 팟(칩).
+    pub(crate) starting_pot: f64,
     /// 유효 스택. 시작 팟 대비 비율이다.
     pub(crate) stack: f64,
     pub(crate) target_exploitability: f64,
@@ -203,6 +205,7 @@ impl Spot {
             ip_range,
             bet_tree: tree.clone(),
             previous_aggressor: config.previous_aggressor,
+            starting_pot: config.starting_pot,
             stack: config.effective_stack / config.starting_pot,
             target_exploitability,
             max_iterations: config.max_iterations,

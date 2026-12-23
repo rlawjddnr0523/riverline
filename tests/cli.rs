@@ -8,9 +8,15 @@ use serde_json::{Value, json};
 
 /// 설정 파일을 임시 폴더에 쓰고 CLI를 실행한다. `name`은 테스트끼리 겹치지 않아야 한다.
 fn run(name: &str, config: &str) -> Output {
+    run_with(&[], name, config)
+}
+
+/// [`run`]과 같고 설정 파일 앞에 `options`를 넘긴다.
+fn run_with(options: &[&str], name: &str, config: &str) -> Output {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.json"));
     std::fs::write(&path, config).unwrap();
     Command::new(env!("CARGO_BIN_EXE_gto-solver"))
+        .args(options)
         .arg(&path)
         .output()
         .unwrap()
@@ -241,4 +247,41 @@ fn estimate_option_reports_the_tree_size_without_solving() {
         stderr.contains("경고") && stderr.contains("6GB"),
         "{stderr}"
     );
+}
+
+#[test]
+fn node_option_prints_only_that_node() {
+    let output = run_with(
+        &["--node", "check"],
+        "node_option",
+        &spot_json().to_string(),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["actions", "average_frequencies", "combos", "player"]);
+    assert_eq!(json["player"], "IP");
+    assert_eq!(
+        json["average_frequencies"].as_array().unwrap().len(),
+        json["actions"].as_array().unwrap().len()
+    );
+    let combo = &json["combos"][0];
+    for key in ["frequencies", "ev", "equity"] {
+        assert!(!combo[key].is_null(), "{key}: {combo}");
+    }
+}
+
+#[test]
+fn unknown_node_path_fails_with_the_available_actions() {
+    let output = run_with(&["--node", "bet33"], "bad_node", &spot_json().to_string());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("check, bet50, allin"), "{stderr}");
+    assert!(output.stdout.is_empty());
 }

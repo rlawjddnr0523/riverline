@@ -9,22 +9,24 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gto_solver::{
-    BetSize, BetTree, Player, Solution, SpotConfig, TreeEstimate, estimate, parse_cards,
-    solve_with_progress,
+    BetSize, BetTree, NodeStrategy, Player, Solution, SpotConfig, TreeEstimate, estimate,
+    parse_cards, solve_with_progress,
 };
 use serde::{Deserialize, Serialize};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (path, estimate_only) = match args.as_slice() {
-        [option, path] if option == "--estimate" => (path, true),
-        [path] if path != "--estimate" => (path, false),
-        _ => {
-            eprintln!("사용법: gto-solver [--estimate] <설정 파일.json>");
-            return ExitCode::from(2);
-        }
+    let is_option = |arg: &OsString| arg.to_string_lossy().starts_with("--");
+    let (path, output) = match args.as_slice() {
+        [option, path] if option == "--estimate" => (path, Output::Estimate),
+        [option, node, path] if option == "--node" => match node.to_str() {
+            Some(node) => (path, Output::Node(node)),
+            None => return usage(),
+        },
+        [path] if !is_option(path) => (path, Output::Root),
+        _ => return usage(),
     };
-    match run(Path::new(path), estimate_only) {
+    match run(Path::new(path), output) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("오류: {error}");
@@ -33,10 +35,25 @@ fn main() -> ExitCode {
     }
 }
 
+/// 무엇을 출력할지.
+enum Output<'a> {
+    /// 루트 노드 결과와 exploitability, 성능 지표.
+    Root,
+    /// 액션 경로로 지정한 노드의 결과만.
+    Node(&'a str),
+    /// 풀지 않고 트리 크기만.
+    Estimate,
+}
+
+fn usage() -> ExitCode {
+    eprintln!("사용법: gto-solver [--estimate | --node <액션 경로>] <설정 파일.json>");
+    ExitCode::from(2)
+}
+
 /// 개발 기기에서 스팟 하나가 쓸 수 있는 메모리.
 const MEMORY_BUDGET: u64 = 6 << 30;
 
-fn run(path: &Path, estimate_only: bool) -> Result<(), Box<dyn Error>> {
+fn run(path: &Path, output: Output) -> Result<(), Box<dyn Error>> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("설정 파일 {}을(를) 읽지 못했습니다: {e}", path.display()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -45,7 +62,7 @@ fn run(path: &Path, estimate_only: bool) -> Result<(), Box<dyn Error>> {
     let spot = config.into_spot()?;
     let tree = estimate(&spot)?;
     report_estimate(&tree);
-    if estimate_only {
+    if let Output::Estimate = output {
         return print_json(&EstimateJson::from(tree));
     }
     let solution = solve_with_progress(&spot, |iterations, exploitability| {
@@ -56,7 +73,10 @@ fn run(path: &Path, estimate_only: bool) -> Result<(), Box<dyn Error>> {
             exploitability * 100.0
         );
     })?;
-    print_json(&OutputJson::new(&solution, &tree))
+    match output {
+        Output::Node(node) => print_json(&NodeJson::from(solution.node_at(node)?)),
+        _ => print_json(&OutputJson::new(&solution, &tree)),
+    }
 }
 
 /// 풀이를 시작하기 전에 트리 크기를 표준 오류에 알린다.
@@ -224,6 +244,8 @@ struct OutputJson {
 struct NodeJson {
     player: String,
     actions: Vec<String>,
+    /// `actions`와 같은 순서다.
+    average_frequencies: Vec<f32>,
     combos: Vec<ComboJson>,
 }
 
@@ -231,13 +253,16 @@ struct NodeJson {
 struct ComboJson {
     combo: String,
     weight: f32,
+    reach: f32,
     /// `actions`와 같은 순서다.
     frequencies: Vec<f32>,
+    /// 상대 콤보가 하나도 올 수 없는 콤보는 `ev`와 `equity`가 `null`이다.
+    ev: Option<f32>,
+    equity: Option<f32>,
 }
 
 impl OutputJson {
     fn new(solution: &Solution, tree: &TreeEstimate) -> OutputJson {
-        let root = solution.root();
         OutputJson {
             exploitability: solution.exploitability(),
             iterations: solution.iterations(),
@@ -245,19 +270,29 @@ impl OutputJson {
             seconds_per_iteration: solution.iteration_time().as_secs_f64(),
             peak_memory_bytes: solution.peak_memory_bytes(),
             tree: EstimateJson::from(*tree),
-            root: NodeJson {
-                player: root.player.to_string(),
-                actions: root.actions.iter().map(ToString::to_string).collect(),
-                combos: root
-                    .combos
-                    .into_iter()
-                    .map(|combo| ComboJson {
-                        combo: combo.combo.to_string(),
-                        weight: combo.weight,
-                        frequencies: combo.frequencies,
-                    })
-                    .collect(),
-            },
+            root: NodeJson::from(solution.root()),
+        }
+    }
+}
+
+impl From<NodeStrategy> for NodeJson {
+    fn from(node: NodeStrategy) -> NodeJson {
+        NodeJson {
+            player: node.player.to_string(),
+            actions: node.actions.iter().map(ToString::to_string).collect(),
+            average_frequencies: node.average_frequencies,
+            combos: node
+                .combos
+                .into_iter()
+                .map(|combo| ComboJson {
+                    combo: combo.combo.to_string(),
+                    weight: combo.weight,
+                    reach: combo.reach,
+                    frequencies: combo.frequencies,
+                    ev: combo.ev,
+                    equity: combo.equity,
+                })
+                .collect(),
         }
     }
 }

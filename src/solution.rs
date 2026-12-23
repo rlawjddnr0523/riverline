@@ -7,11 +7,11 @@ use crate::board::{Board, unseen};
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::dcfr::{self, Discount};
-use crate::exploitability::exploitability;
+use crate::exploitability::{Play, exploitability, node_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
 use crate::tree::{Action, Decision, Node, TreeSize, game_tree};
-use crate::values::{ComboValues, ZEROS};
+use crate::values::{ComboValues, ZEROS, product};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
 const CHECK_INTERVAL: u32 = 10;
@@ -72,6 +72,7 @@ pub fn solve_with_progress(
 
     Ok(Solution {
         root,
+        board,
         spot,
         exploitability,
         iterations,
@@ -187,6 +188,8 @@ impl std::error::Error for PathError {}
 /// 풀이 결과. 전략은 모두 평균 전략이다.
 pub struct Solution {
     root: Node,
+    /// 루트의 보드.
+    board: Board,
     spot: Spot,
     exploitability: f64,
     iterations: u32,
@@ -227,103 +230,202 @@ impl Solution {
         self.node(&[]).expect("루트는 항상 결정 노드다")
     }
 
-    /// 루트에서 `path`의 행동을 차례로 따라간 결정 노드의 전략.
+    /// 루트에서 `path`의 행동을 차례로 따라간 결정 노드의 결과.
     /// 없는 행동이 있거나 도착한 곳이 결정 노드가 아니면 `None`.
     /// 카드가 깔린 뒤의 노드는 [`Solution::node_at`]으로만 조회한다.
     pub fn node(&self, path: &[Action]) -> Option<NodeStrategy> {
-        let mut node = &self.root;
+        let mut at = self.start();
         for &action in path {
-            node = node.child(|a| a == action)?;
+            let index = at.node.actions().iter().position(|&a| a == action)?;
+            at.act(index);
         }
-        match node {
-            Node::Decision(decision) => Some(self.strategy(decision, self.spot.board)),
+        match at.node {
+            Node::Decision(decision) => Some(self.strategy(decision, &at)),
             Node::Chance(_) | Node::Terminal(_) => None,
         }
     }
 
-    /// `check/bet75/call/turn:Kh`처럼 `/`로 구분한 액션 경로의 결정 노드 전략. 빈 문자열은
+    /// `check/bet75/call/turn:Kh`처럼 `/`로 구분한 액션 경로의 결정 노드 결과. 빈 문자열은
     /// 루트다. 행동의 표기는 [`Action`]을 문자열로 쓴 것이고, 턴과 리버 카드가 깔리는
     /// 지점에서는 `turn:<카드>`, `river:<카드>`를 쓴다.
     pub fn node_at(&self, path: &str) -> Result<NodeStrategy, PathError> {
         let steps = path.split('/').filter(|_| !path.is_empty());
-        let mut node = &self.root;
-        let mut board = self.spot.board;
+        let mut at = self.start();
         let mut step = 0;
         for found in steps {
             step += 1;
-            node = match node {
+            match at.node {
                 Node::Chance(children) => {
-                    let (card, child) = found
-                        .strip_prefix(street_after(board))
+                    let (card, index) = found
+                        .strip_prefix(street_after(at.cards))
                         .and_then(|card| card.strip_prefix(':'))
                         .and_then(|card| card.parse::<Card>().ok())
                         .and_then(|card| {
-                            let index = unseen(board).position(|c| c == card)?;
-                            Some((card, &children[index]))
+                            let index = unseen(at.cards).position(|c| c == card)?;
+                            Some((card, index))
                         })
                         .ok_or_else(|| PathError::ExpectedCard {
                             step,
-                            street: street_after(board),
+                            street: street_after(at.cards),
                             found: found.to_string(),
                         })?;
-                    board.insert(card);
-                    child
+                    at.node = &children[index];
+                    at.board = &at.board.runouts()[index];
+                    at.cards.insert(card);
                 }
-                _ => node.child(|a| a.to_string() == found).ok_or_else(|| {
-                    PathError::UnknownAction {
-                        step,
-                        found: found.to_string(),
-                        available: node.actions().to_vec(),
-                    }
-                })?,
-            };
+                _ => {
+                    let actions = at.node.actions();
+                    let index = actions
+                        .iter()
+                        .position(|a| a.to_string() == found)
+                        .ok_or_else(|| PathError::UnknownAction {
+                            step,
+                            found: found.to_string(),
+                            available: actions.to_vec(),
+                        })?;
+                    at.act(index);
+                }
+            }
         }
-        match node {
-            Node::Decision(decision) => Ok(self.strategy(decision, board)),
+        match at.node {
+            Node::Decision(decision) => Ok(self.strategy(decision, &at)),
             // 올인 뒤에는 카드만 깔리므로 카드를 더 적어도 결정 노드가 없다.
-            Node::Chance(_) if !node.has_decision() => Err(PathError::HandOver { step }),
+            Node::Chance(_) if !at.node.has_decision() => Err(PathError::HandOver { step }),
             Node::Chance(_) => Err(PathError::AwaitingCard {
                 step,
-                street: street_after(board),
+                street: street_after(at.cards),
             }),
             Node::Terminal(_) => Err(PathError::HandOver { step }),
         }
     }
 
-    /// `board`는 이 노드까지 깔린 카드다. 겹치는 콤보는 결과에서 뺀다.
-    fn strategy(&self, decision: &Decision, board: CardSet) -> NodeStrategy {
+    fn start(&self) -> Location<'_> {
+        Location {
+            node: &self.root,
+            board: &self.board,
+            cards: self.spot.board,
+            oop_reach: initial_reach(self.spot.range(Player::Oop)),
+            ip_reach: initial_reach(self.spot.range(Player::Ip)),
+        }
+    }
+
+    /// `at`은 `decision`이 있는 지점이다. 보드와 겹치는 콤보는 결과에서 뺀다.
+    fn strategy(&self, decision: &Decision, at: &Location) -> NodeStrategy {
+        let player = decision.player;
+        let (reach, opponent_reach) = match player {
+            Player::Oop => (&at.oop_reach, &at.ip_reach),
+            Player::Ip => (&at.ip_reach, &at.oop_reach),
+        };
         let frequencies = decision.strategy_sum.frequencies();
-        NodeStrategy {
-            player: decision.player,
-            actions: decision.actions.clone(),
-            combos: self
-                .spot
-                .range(decision.player)
-                .iter()
-                .filter(|(combo, _)| !combo.overlaps(board))
-                .map(|&(combo, weight)| ComboStrategy {
+
+        let mut compatible = ZEROS;
+        at.board.compatible_reach(opponent_reach, &mut compatible);
+        let mut values = ZEROS;
+        node_values(
+            at.node,
+            at.board,
+            player,
+            Play::Average,
+            opponent_reach,
+            &mut values,
+        );
+        let mut showdown = ZEROS;
+        at.board
+            .showdown_over_runouts(opponent_reach, &mut showdown);
+
+        // 콤보와 상대 콤보의 조합이 이 노드에 올 확률이다.
+        let pairs = product(reach, &compatible);
+        let mut total = 0.0;
+        let mut sums = vec![0.0; frequencies.len()];
+        let combos: Vec<ComboStrategy> = self
+            .spot
+            .range(player)
+            .iter()
+            .filter(|(combo, _)| !combo.overlaps(at.cards))
+            .map(|&(combo, weight)| {
+                let i = combo.index();
+                total += pairs[i];
+                for (sum, row) in sums.iter_mut().zip(&frequencies) {
+                    *sum += pairs[i] * row[i];
+                }
+                // 맞붙을 상대 콤보가 없으면 EV와 에퀴티는 정해지지 않는다.
+                let against = (compatible[i] > 0.0).then_some(compatible[i]);
+                // 노드 가치는 시작 팟의 절반을 낸 것으로 보고 손익을 센다. 여기에 그 절반과
+                // 그 뒤에 낸 칩을 더하면, 지금 폴드할 때가 0인 EV가 된다.
+                let ev = against.map(|against| {
+                    let value = values[i] / against + 0.5 + decision.invested;
+                    (value * self.spot.starting_pot) as f32
+                });
+                let equity = against.map(|against| ((showdown[i] / against + 1.0) / 2.0) as f32);
+                ComboStrategy {
                     combo,
                     weight,
-                    frequencies: frequencies
-                        .iter()
-                        .map(|row| row[combo.index()] as f32)
-                        .collect(),
+                    reach: reach[i] as f32,
+                    frequencies: frequencies.iter().map(|row| row[i] as f32).collect(),
+                    ev,
+                    equity,
+                }
+            })
+            .collect();
+        NodeStrategy {
+            player,
+            actions: decision.actions.clone(),
+            average_frequencies: sums
+                .iter()
+                .map(|sum| {
+                    if total > 0.0 {
+                        (sum / total) as f32
+                    } else {
+                        0.0
+                    }
                 })
                 .collect(),
+            combos,
         }
     }
 }
 
-/// 결정 노드 하나의 콤보별 액션 빈도.
+/// 루트에서 액션 경로를 따라 도착한 지점.
+struct Location<'a> {
+    node: &'a Node,
+    board: &'a Board,
+    /// 여기까지 깔린 카드.
+    cards: CardSet,
+    /// 시작 가중치에 여기까지의 평균 전략 빈도를 곱한 값.
+    oop_reach: ComboValues,
+    ip_reach: ComboValues,
+}
+
+impl Location<'_> {
+    /// 결정 노드의 `index`번째 행동을 따라간다.
+    fn act(&mut self, index: usize) {
+        let node = self.node;
+        let Node::Decision(decision) = node else {
+            unreachable!("행동은 결정 노드에서만 고른다");
+        };
+        let reach = match decision.player {
+            Player::Oop => &mut self.oop_reach,
+            Player::Ip => &mut self.ip_reach,
+        };
+        *reach = product(reach, &decision.strategy_sum.frequencies()[index]);
+        self.node = &decision.children[index];
+    }
+}
+
+/// 결정 노드 하나의 결과. 콤보는 이 노드에서 행동하는 플레이어의 것이다.
 #[derive(Clone, PartialEq, Debug)]
 pub struct NodeStrategy {
     /// 이 노드에서 행동하는 플레이어.
     pub player: Player,
     pub actions: Vec<Action>,
+    /// 레인지 전체의 액션 빈도. 콤보마다 이 노드에 올 확률(도달 확률과 맞붙을 수 있는 상대
+    /// 콤보의 도달 확률을 곱한 값)로 가중한 평균이고 `actions`와 같은 순서다. 이 노드에 올 수
+    /// 없으면 모두 0이다.
+    pub average_frequencies: Vec<f32>,
     pub combos: Vec<ComboStrategy>,
 }
 
-/// 콤보 하나의 액션 빈도. 합은 1이다.
+/// 콤보 하나의 결과. 액션 빈도의 합은 1이다.
 ///
 /// 상대 레인지의 모든 콤보와 카드가 겹쳐 실제로 나올 수 없는 콤보는 배울 값이 없어 균등 빈도로 남는다.
 #[derive(Clone, PartialEq, Debug)]
@@ -331,8 +433,17 @@ pub struct ComboStrategy {
     pub combo: Combo,
     /// 시작 레인지의 가중치. 이 노드까지의 행동 빈도는 곱하지 않은 값이다.
     pub weight: f32,
+    /// `weight`에 이 노드까지 이 플레이어가 그 행동들을 고른 빈도를 곱한 값.
+    pub reach: f32,
     /// `NodeStrategy::actions`와 같은 순서다.
     pub frequencies: Vec<f32>,
+    /// 이 노드부터 두 플레이어가 평균 전략을 쓸 때의 기대값(칩). 지금 폴드하면 0이고, 팟에서
+    /// 가져올 것으로 기대하는 칩에서 앞으로 낼 칩을 뺀 값이다. 상대 콤보가 하나도 여기 올 수
+    /// 없으면 `None`이다.
+    pub ev: Option<f32>,
+    /// 더 벳하지 않고 남은 카드를 깔아 쇼다운할 때의 승률(0~1, 무승부는 절반). `None`의 조건은
+    /// `ev`와 같다.
+    pub equity: Option<f32>,
 }
 
 impl NodeStrategy {

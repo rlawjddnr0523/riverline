@@ -3,7 +3,7 @@
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::evaluator::{HandRank, evaluate};
-use crate::values::ComboValues;
+use crate::values::{ComboValues, ZEROS, add, reach_after_deal};
 
 struct RankedCombo {
     index: usize,
@@ -82,6 +82,24 @@ impl Board {
 
     pub(crate) fn runouts(&self) -> &[Board] {
         &self.runouts
+    }
+
+    /// 더 벳하지 않고 남은 카드를 모두 깔아 쇼다운한다고 할 때의 [`Board::showdown`] 값.
+    pub(crate) fn showdown_over_runouts(
+        &self,
+        opponent_reach: &ComboValues,
+        out: &mut ComboValues,
+    ) {
+        if self.runouts.is_empty() {
+            return self.showdown(opponent_reach, out);
+        }
+        let reach = reach_after_deal(opponent_reach, self.runouts.len());
+        let mut values = ZEROS;
+        out.fill(0.0);
+        for runout in &self.runouts {
+            runout.showdown_over_runouts(&reach, &mut values);
+            add(out, &values);
+        }
     }
 
     /// 콤보마다, 겹치는 카드가 없는 상대 콤보의 도달 확률 합을 구한다.

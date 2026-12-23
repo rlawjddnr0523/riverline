@@ -107,15 +107,6 @@ impl Node {
             Node::Terminal(_) => false,
         }
     }
-
-    /// `is_wanted`인 행동을 따라간 자식 노드.
-    pub(crate) fn child(&self, is_wanted: impl Fn(Action) -> bool) -> Option<&Node> {
-        let Node::Decision(decision) = self else {
-            return None;
-        };
-        let index = decision.actions.iter().position(|&a| is_wanted(a))?;
-        Some(&decision.children[index])
-    }
 }
 
 /// 종료 노드.
@@ -154,6 +145,8 @@ impl Terminal {
 
 pub(crate) struct Decision {
     pub(crate) player: Player,
+    /// 이 결정 전까지 `player`가 핸드에서 더 낸 칩. 시작 팟 대비 비율이다.
+    pub(crate) invested: f64,
     pub(crate) actions: Vec<Action>,
     pub(crate) children: Vec<Node>,
     pub(crate) regrets: ActionTable,
@@ -201,17 +194,18 @@ impl ActionTable {
 /// 게임 규칙으로 트리를 만들 때 노드 하나를 만드는 방법. 실제 트리([`Node`])와 크기만 세는
 /// [`TreeSize`]가 같은 규칙을 쓴다.
 pub(crate) trait TreeNode: Sized {
-    fn decision(player: Player, branches: Vec<(Action, Self)>) -> Self;
+    fn decision(player: Player, invested: f64, branches: Vec<(Action, Self)>) -> Self;
     /// 카드 `count`장 중 하나가 깔리는 지점. `child`는 카드 하나 뒤의 트리를 만든다.
     fn chance(count: usize, child: impl Fn() -> Self) -> Self;
     fn terminal(terminal: Terminal) -> Self;
 }
 
 impl TreeNode for Node {
-    fn decision(player: Player, branches: Vec<(Action, Node)>) -> Node {
+    fn decision(player: Player, invested: f64, branches: Vec<(Action, Node)>) -> Node {
         let (actions, children): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
         Node::Decision(Decision {
             player,
+            invested,
             regrets: ActionTable::new(actions.len()),
             strategy_sum: ActionTable::new(actions.len()),
             actions,
@@ -258,7 +252,7 @@ impl TreeSize {
 }
 
 impl TreeNode for TreeSize {
-    fn decision(_: Player, branches: Vec<(Action, TreeSize)>) -> TreeSize {
+    fn decision(_: Player, _: f64, branches: Vec<(Action, TreeSize)>) -> TreeSize {
         let mut size = TreeSize {
             nodes: 1,
             decision_nodes: 1,
@@ -332,6 +326,12 @@ struct Facing {
 }
 
 impl Betting<'_> {
+    /// 이 스트리트에서 `own`을 낸 플레이어가 핸드 전체에서 더 낸 칩. 시작 팟 1을 뺀 나머지는
+    /// 앞 스트리트에서 두 플레이어가 똑같이 낸 것이다.
+    fn invested(&self, own: f64) -> f64 {
+        (self.pot - 1.0) / 2.0 + own
+    }
+
     /// 아직 아무도 벳하지 않은 `player`의 차례.
     fn open<T: TreeNode>(&self, player: Player) -> T {
         let check = match player {
@@ -359,7 +359,7 @@ impl Betting<'_> {
             theirs: amount,
             raises: 0,
         }));
-        T::decision(player, branches)
+        T::decision(player, self.invested(0.0), branches)
     }
 
     /// 두 플레이어가 `matched`씩 걸고 이 스트리트를 마친 뒤. `aggressor`는 이 스트리트에서
@@ -412,7 +412,7 @@ impl Betting<'_> {
                 raises: at.raises + 1,
             }));
         }
-        T::decision(at.player, branches)
+        T::decision(at.player, self.invested(at.own), branches)
     }
 
     /// 벳·레이즈 후보마다의 가지. `amounts`는 거는 쪽이 이 스트리트에서 걸게 되는 총액이고,
