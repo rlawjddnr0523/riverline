@@ -13,7 +13,7 @@ use crate::exploitability::{Play, exploitability, node_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
 use crate::tree::{Action, Decision, Layout, Node, TreeSize, game_tree};
-use crate::values::{ComboValues, ZEROS, dot, product};
+use crate::values::{dot, product, zeros};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
 const CHECK_INTERVAL: u32 = 10;
@@ -74,9 +74,10 @@ pub fn solve_observed(
 ) -> Result<Solution, SpotError> {
     let started = Instant::now();
     let spot = Spot::new(config)?;
-    let board = Board::new(spot.board);
-    let oop = initial_reach(spot.range(Player::Oop));
-    let ip = initial_reach(spot.range(Player::Ip));
+    let layout = spot.layout();
+    let board = Board::new(spot.board, layout.union());
+    let oop = spot.initial_reach(&layout, Player::Oop);
+    let ip = spot.initial_reach(&layout, Player::Ip);
     let mut root: Node = game_tree(
         &spot.bet_tree,
         spot.stack,
@@ -85,9 +86,8 @@ pub fn solve_observed(
     );
 
     let pool = thread_pool(spot.threads);
-    let layout = spot.layout();
 
-    let mut values = ZEROS;
+    let mut values = zeros(layout.union().len());
     let mut iterations = 0;
     let mut update_time = Duration::ZERO;
     let exploitability = loop {
@@ -136,8 +136,8 @@ pub fn solve_observed(
     })
 }
 
-/// 트리를 순회하는 스레드의 스택 크기. 재귀 단계마다 콤보 배열을 몇 개씩 두고, 기다리는
-/// 스레드가 다른 작업을 받아 더 깊어질 수 있어 기본값 2MB로는 모자란다.
+/// 트리를 순회하는 스레드의 스택 크기. 재귀로 순회하는 데다 기다리는 스레드가 다른 작업을 받아
+/// 더 깊어질 수 있어 기본값 2MB보다 넉넉히 둔다.
 const STACK_SIZE: usize = 16 << 20;
 
 fn thread_pool(threads: usize) -> ThreadPool {
@@ -163,17 +163,18 @@ fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> Fir
         }
     };
     let player = decision.player;
-    let combos = layout.combos(player);
+    let width = layout.union().len();
+    let slots = layout.slots(player);
     let frequencies = decision
         .strategy_sum
-        .frequencies(decision.actions.len(), combos);
+        .frequencies(decision.actions.len(), slots, width);
     let opponent = match player {
         Player::Oop => Player::Ip,
         Player::Ip => Player::Oop,
     };
-    let mut compatible = ZEROS;
-    board.compatible_reach(&initial_reach(spot.range(opponent)), &mut compatible);
-    let pairs = product(&initial_reach(spot.range(player)), &compatible);
+    let mut compatible = zeros(width);
+    board.compatible_reach(&spot.initial_reach(layout, opponent), &mut compatible);
+    let pairs = product(&spot.initial_reach(layout, player), &compatible);
     FirstChoice {
         player,
         actions: decision.actions.clone(),
@@ -181,19 +182,21 @@ fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> Fir
         combos: spot
             .range(player)
             .iter()
-            .map(|&(combo, _)| {
-                let row = frequencies.iter().map(|row| row[combo.index()] as f32);
+            .zip(slots)
+            .map(|(&(combo, _), &slot)| {
+                let row = frequencies.chunks_exact(width).map(|row| row[slot] as f32);
                 (combo, row.collect())
             })
             .collect(),
     }
 }
 
-/// 콤보마다 `weights`로 가중한 액션별 평균 빈도. 가중치 합이 0이면 모두 0이다.
-fn weighted_frequencies(frequencies: &[ComboValues], weights: &ComboValues) -> Vec<f32> {
+/// 콤보마다 `weights`로 가중한 액션별 평균 빈도. 가중치 합이 0이면 모두 0이다. `frequencies`는
+/// 길이가 `weights`와 같은 배열을 액션 순서로 이어 붙인 것이다.
+fn weighted_frequencies(frequencies: &[f64], weights: &[f64]) -> Vec<f32> {
     let total: f64 = weights.iter().sum();
     frequencies
-        .iter()
+        .chunks_exact(weights.len())
         .map(|row| {
             if total > 0.0 {
                 (dot(row, weights) / total) as f32
@@ -229,20 +232,13 @@ pub fn estimate(config: &SpotConfig) -> Result<TreeEstimate, SpotError> {
         spot.board,
         spot.previous_aggressor,
     );
+    let layout = spot.layout();
+    let boards = Board::memory_bytes(spot.board.len(), layout.union().len());
     Ok(TreeEstimate {
         nodes: size.nodes,
         decision_nodes: size.decision_nodes,
-        memory_bytes: size.memory_bytes(&spot.layout()) + Board::memory_bytes(spot.board.len()),
+        memory_bytes: size.memory_bytes(&layout) + boards,
     })
-}
-
-/// 루트에서의 도달 확률. 레인지에 든 콤보는 그 가중치, 나머지는 0이다.
-fn initial_reach(range: &[(Combo, f32)]) -> ComboValues {
-    let mut reach = ZEROS;
-    for &(combo, weight) in range {
-        reach[combo.index()] = f64::from(weight);
-    }
-    reach
 }
 
 /// 액션 경로로 노드를 찾지 못한 오류. `step`은 1부터 센 단계 번호다.
@@ -424,11 +420,13 @@ impl Solution {
         }
     }
 
-    fn average_strategy(&self, decision: &Decision) -> Vec<ComboValues> {
-        let combos = self.layout.combos(decision.player);
-        decision
-            .strategy_sum
-            .frequencies(decision.actions.len(), combos)
+    /// 액션 순서로 이어 붙인 콤보별 평균 전략.
+    fn average_strategy(&self, decision: &Decision) -> Vec<f64> {
+        decision.strategy_sum.frequencies(
+            decision.actions.len(),
+            self.layout.slots(decision.player),
+            self.layout.union().len(),
+        )
     }
 
     fn start(&self) -> Location<'_> {
@@ -436,8 +434,8 @@ impl Solution {
             node: &self.root,
             board: &self.board,
             cards: self.spot.board,
-            oop_reach: initial_reach(self.spot.range(Player::Oop)),
-            ip_reach: initial_reach(self.spot.range(Player::Ip)),
+            oop_reach: self.spot.initial_reach(&self.layout, Player::Oop),
+            ip_reach: self.spot.initial_reach(&self.layout, Player::Ip),
         }
     }
 
@@ -449,10 +447,11 @@ impl Solution {
             Player::Ip => (&at.ip_reach, &at.oop_reach),
         };
         let frequencies = self.average_strategy(decision);
+        let width = self.layout.union().len();
 
-        let mut compatible = ZEROS;
+        let mut compatible = zeros(width);
         at.board.compatible_reach(opponent_reach, &mut compatible);
-        let mut values = ZEROS;
+        let mut values = zeros(width);
         let (node, board) = (at.node, at.board);
         self.pool.install(|| {
             node_values(
@@ -465,7 +464,7 @@ impl Solution {
                 &mut values,
             );
         });
-        let mut showdown = ZEROS;
+        let mut showdown = zeros(width);
         at.board
             .showdown_over_runouts(opponent_reach, &mut showdown);
 
@@ -475,9 +474,9 @@ impl Solution {
             .spot
             .range(player)
             .iter()
-            .filter(|(combo, _)| !combo.overlaps(at.cards))
-            .map(|&(combo, weight)| {
-                let i = combo.index();
+            .zip(self.layout.slots(player))
+            .filter(|((combo, _), _)| !combo.overlaps(at.cards))
+            .map(|(&(combo, weight), &i)| {
                 // 맞붙을 상대 콤보가 없으면 EV와 에퀴티는 정해지지 않는다.
                 let against = (compatible[i] > 0.0).then_some(compatible[i]);
                 // 노드 가치는 시작 팟의 절반을 낸 것으로 보고 손익을 센다. 여기에 그 절반과
@@ -491,7 +490,10 @@ impl Solution {
                     combo,
                     weight,
                     reach: reach[i] as f32,
-                    frequencies: frequencies.iter().map(|row| row[i] as f32).collect(),
+                    frequencies: frequencies
+                        .chunks_exact(width)
+                        .map(|row| row[i] as f32)
+                        .collect(),
                     ev,
                     equity,
                 }
@@ -513,8 +515,8 @@ struct Location<'a> {
     /// 여기까지 깔린 카드.
     cards: CardSet,
     /// 시작 가중치에 여기까지의 평균 전략 빈도를 곱한 값.
-    oop_reach: ComboValues,
-    ip_reach: ComboValues,
+    oop_reach: Vec<f64>,
+    ip_reach: Vec<f64>,
 }
 
 impl Location<'_> {
@@ -528,11 +530,13 @@ impl Location<'_> {
             Player::Oop => &mut self.oop_reach,
             Player::Ip => &mut self.ip_reach,
         };
-        let combos = layout.combos(decision.player);
-        let frequencies = decision
-            .strategy_sum
-            .frequencies(decision.actions.len(), combos);
-        *reach = product(reach, &frequencies[index]);
+        let width = reach.len();
+        let frequencies = decision.strategy_sum.frequencies(
+            decision.actions.len(),
+            layout.slots(decision.player),
+            width,
+        );
+        *reach = product(reach, &frequencies[index * width..][..width]);
         self.node = &decision.children[index];
     }
 }

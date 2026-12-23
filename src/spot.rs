@@ -6,6 +6,7 @@ use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::range::Range;
 use crate::tree::{BetSize, BetTree, Layout};
+use crate::values::zeros;
 
 /// 헤즈업의 두 플레이어.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -219,8 +220,20 @@ impl Spot {
     }
 
     pub(crate) fn layout(&self) -> Layout {
-        let indices = |range: &[(Combo, f32)]| range.iter().map(|(c, _)| c.index()).collect();
-        Layout::new(indices(&self.oop_range), indices(&self.ip_range))
+        let combos = |range: &[(Combo, f32)]| -> Vec<Combo> {
+            range.iter().map(|&(combo, _)| combo).collect()
+        };
+        Layout::new(&combos(&self.oop_range), &combos(&self.ip_range))
+    }
+
+    /// 루트에서의 도달 확률. `layout`의 칸마다 값 하나이며, 레인지에 든 콤보는 그 가중치,
+    /// 나머지는 0이다.
+    pub(crate) fn initial_reach(&self, layout: &Layout, player: Player) -> Vec<f64> {
+        let mut reach = zeros(layout.union().len());
+        for (&slot, &(_, weight)) in layout.slots(player).iter().zip(self.range(player)) {
+            reach[slot] = f64::from(weight);
+        }
+        reach
     }
 
     pub(crate) fn range(&self, player: Player) -> &[(Combo, f32)] {

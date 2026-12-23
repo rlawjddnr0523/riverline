@@ -3,17 +3,18 @@
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::evaluator::{HandRank, evaluate};
-use crate::values::{ComboValues, ZEROS, add, reach_after_deal};
+use crate::values::{add, reach_after_deal, zeros};
 
 struct RankedCombo {
-    index: usize,
+    /// 값 배열의 칸 번호.
+    slot: usize,
     /// 두 홀카드의 카드 인덱스.
     cards: [usize; 2],
     /// 리버 보드에서만 있다.
     rank: Option<HandRank>,
 }
 
-/// 보드와 겹치지 않는 콤보. 리버 보드면 핸드 랭크가 약한 순으로 정렬해 둔다.
+/// 두 레인지의 합집합 중 보드와 겹치지 않는 콤보. 리버 보드면 핸드 랭크가 약한 순으로 정렬해 둔다.
 pub(crate) struct Board {
     combos: Vec<RankedCombo>,
     /// 다음 카드가 깔린 보드들. [`unseen`] 순서이고 리버 보드면 비어 있다.
@@ -27,33 +28,30 @@ pub(crate) fn unseen(board: CardSet) -> impl Iterator<Item = Card> {
         .filter(move |&card| !board.contains(card))
 }
 
-/// `board_len`장 보드와 겹치지 않는 콤보 수.
-fn combo_count(board_len: usize) -> usize {
-    let unseen = 52 - board_len;
-    unseen * (unseen - 1) / 2
-}
-
 impl Board {
-    /// `board`는 3장(플랍), 4장(턴) 또는 5장(리버)이다.
-    pub(crate) fn new(board: CardSet) -> Board {
+    /// `board`는 3장(플랍), 4장(턴) 또는 5장(리버)이다. `union`은 값 배열의 칸 순서로 적은
+    /// 콤보들이다([`Layout::union`](crate::tree::Layout::union)).
+    pub(crate) fn new(board: CardSet, union: &[Combo]) -> Board {
         let is_river = board.len() == 5;
         // 보드 수천 개를 만들기 때문에 남는 용량 없이 한 번에 잡는다.
-        let mut combos = Vec::with_capacity(combo_count(board.len()));
-        let playable = (0..Combo::COUNT)
-            .filter_map(Combo::from_index)
-            .filter(|combo| !combo.overlaps(board))
-            .map(|combo| {
+        let playable = union.iter().filter(|combo| !combo.overlaps(board)).count();
+        let mut combos = Vec::with_capacity(playable);
+        let ranked = union
+            .iter()
+            .enumerate()
+            .filter(|(_, combo)| !combo.overlaps(board))
+            .map(|(slot, &combo)| {
                 let mut cards = board;
                 for card in combo.cards() {
                     cards.insert(card);
                 }
                 RankedCombo {
-                    index: combo.index(),
+                    slot,
                     cards: combo.cards().map(|card| card.index()),
                     rank: is_river.then(|| evaluate(cards)),
                 }
             });
-        combos.extend(playable);
+        combos.extend(ranked);
         combos.sort_by_key(|combo| combo.rank);
         let runouts = if is_river {
             Vec::new()
@@ -62,20 +60,23 @@ impl Board {
                 .map(|card| {
                     let mut next = board;
                     next.insert(card);
-                    Board::new(next)
+                    Board::new(next, union)
                 })
                 .collect()
         };
         Board { combos, runouts }
     }
 
-    /// `board_len`장 보드로 [`Board::new`]를 만들 때 차지하는 바이트 수.
-    pub(crate) fn memory_bytes(board_len: usize) -> u64 {
-        let (mut bytes, mut boards) = (0, 1);
-        for len in board_len..=5 {
-            let combos = combo_count(len) * size_of::<RankedCombo>();
-            bytes += boards * (size_of::<Board>() + combos) as u64;
-            boards *= 52 - len as u64;
+    /// `board_len`장 보드로 [`Board::new`]를 만들 때 차지하는 바이트 수. `union_len`은 합집합의
+    /// 콤보 수이고, 합집합에는 루트 보드와 겹치는 콤보가 없어야 한다.
+    pub(crate) fn memory_bytes(board_len: usize, union_len: usize) -> u64 {
+        // `boards`는 이 깊이의 보드 수, `boards_per_combo`는 그중 콤보 하나와 겹치지 않는 수다.
+        let (mut bytes, mut boards, mut boards_per_combo) = (0, 1, 1);
+        for len in board_len as u64..=5 {
+            let combos = union_len as u64 * boards_per_combo * size_of::<RankedCombo>() as u64;
+            bytes += boards * size_of::<Board>() as u64 + combos;
+            boards *= 52 - len;
+            boards_per_combo *= 50 - len;
         }
         bytes
     }
@@ -85,16 +86,12 @@ impl Board {
     }
 
     /// 더 벳하지 않고 남은 카드를 모두 깔아 쇼다운한다고 할 때의 [`Board::showdown`] 값.
-    pub(crate) fn showdown_over_runouts(
-        &self,
-        opponent_reach: &ComboValues,
-        out: &mut ComboValues,
-    ) {
+    pub(crate) fn showdown_over_runouts(&self, opponent_reach: &[f64], out: &mut [f64]) {
         if self.runouts.is_empty() {
             return self.showdown(opponent_reach, out);
         }
         let reach = reach_after_deal(opponent_reach, self.runouts.len());
-        let mut values = ZEROS;
+        let mut values = zeros(out.len());
         out.fill(0.0);
         for runout in &self.runouts {
             runout.showdown_over_runouts(&reach, &mut values);
@@ -103,7 +100,7 @@ impl Board {
     }
 
     /// 콤보마다, 겹치는 카드가 없는 상대 콤보의 도달 확률 합을 구한다.
-    pub(crate) fn compatible_reach(&self, opponent_reach: &ComboValues, out: &mut ComboValues) {
+    pub(crate) fn compatible_reach(&self, opponent_reach: &[f64], out: &mut [f64]) {
         let mut sum = ReachSum::new();
         for combo in &self.combos {
             sum.add(combo, opponent_reach);
@@ -111,13 +108,13 @@ impl Board {
         out.fill(0.0);
         for combo in &self.combos {
             // 자기 자신과 같은 콤보는 두 카드 모두에서 빠졌으므로 한 번 되돌린다.
-            out[combo.index] = sum.without_blocked(combo) + opponent_reach[combo.index];
+            out[combo.slot] = sum.without_blocked(combo) + opponent_reach[combo.slot];
         }
     }
 
     /// 콤보마다, 이기는 상대 콤보의 도달 확률 합에서 지는 쪽의 합을 뺀 값을 구한다.
     /// 리버 보드에서만 부른다.
-    pub(crate) fn showdown(&self, opponent_reach: &ComboValues, out: &mut ComboValues) {
+    pub(crate) fn showdown(&self, opponent_reach: &[f64], out: &mut [f64]) {
         debug_assert!(self.runouts.is_empty(), "쇼다운은 리버에서만 한다");
         out.fill(0.0);
         // 핸드 랭크가 같은 묶음끼리는 무승부라서 묶음 단위로 누적한다.
@@ -131,14 +128,14 @@ impl Board {
 fn add_beaten_reach<'a>(
     groups: impl Iterator<Item = &'a [RankedCombo]>,
     sign: f64,
-    opponent_reach: &ComboValues,
-    out: &mut ComboValues,
+    opponent_reach: &[f64],
+    out: &mut [f64],
 ) {
     let mut sum = ReachSum::new();
     for group in groups {
         for combo in group {
             // 같은 콤보는 같은 묶음이라 아직 더해지지 않았으므로 되돌릴 것이 없다.
-            out[combo.index] += sign * sum.without_blocked(combo);
+            out[combo.slot] += sign * sum.without_blocked(combo);
         }
         for combo in group {
             sum.add(combo, opponent_reach);
@@ -160,8 +157,8 @@ impl ReachSum {
         }
     }
 
-    fn add(&mut self, combo: &RankedCombo, reach: &ComboValues) {
-        let reach = reach[combo.index];
+    fn add(&mut self, combo: &RankedCombo, reach: &[f64]) {
+        let reach = reach[combo.slot];
         self.total += reach;
         for card in combo.cards {
             self.by_card[card] += reach;

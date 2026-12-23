@@ -4,8 +4,9 @@ use std::fmt;
 
 use crate::board::Board;
 use crate::card::CardSet;
+use crate::combo::Combo;
 use crate::spot::Player;
-use crate::values::{ComboValues, ZEROS};
+use crate::values::zeros;
 
 /// 벳 크기 하나.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -123,8 +124,8 @@ impl Terminal {
         &self,
         board: &Board,
         hero: Player,
-        opponent_reach: &ComboValues,
-        out: &mut ComboValues,
+        opponent_reach: &[f64],
+        out: &mut [f64],
     ) {
         let stake = match *self {
             Terminal::Showdown { stake } => {
@@ -152,20 +153,44 @@ pub(crate) struct Decision {
     pub(crate) strategy_sum: ActionTable,
 }
 
-/// 두 플레이어가 누적값을 저장하는 콤보의 인덱스. 시작 레인지에 든 콤보뿐이다.
+/// 값 배열과 누적값 표가 어떤 콤보를 담는지.
 ///
-/// 레인지 밖의 콤보는 도달 확률이 0이라 어느 값에도 영향을 주지 않으므로 저장하지 않는다.
+/// 값 배열의 칸은 두 시작 레인지의 합집합에 든 콤보다. 레인지 밖의 콤보는 도달 확률이 0이라
+/// 어느 값에도 영향을 주지 않으므로 계산하지 않는다. 두 플레이어가 같은 칸 번호를 써서, 상대의
+/// 같은 콤보를 바로 찾을 수 있다. 누적값은 플레이어마다 자기 레인지의 콤보만 저장한다.
 pub(crate) struct Layout {
+    /// 콤보 인덱스 순.
+    union: Vec<Combo>,
+    /// 플레이어마다 레인지 콤보의 칸 번호. 레인지에 적은 순서다.
     oop: Vec<usize>,
     ip: Vec<usize>,
 }
 
 impl Layout {
-    pub(crate) fn new(oop: Vec<usize>, ip: Vec<usize>) -> Layout {
-        Layout { oop, ip }
+    pub(crate) fn new(oop: &[Combo], ip: &[Combo]) -> Layout {
+        let mut union: Vec<Combo> = oop.iter().chain(ip).copied().collect();
+        union.sort_unstable_by_key(|combo| combo.index());
+        union.dedup();
+        let slots = |range: &[Combo]| {
+            range
+                .iter()
+                .map(|combo| {
+                    union
+                        .binary_search_by_key(&combo.index(), |c| c.index())
+                        .expect("합집합에는 두 레인지의 콤보가 모두 있다")
+                })
+                .collect()
+        };
+        let (oop, ip) = (slots(oop), slots(ip));
+        Layout { union, oop, ip }
     }
 
-    pub(crate) fn combos(&self, player: Player) -> &[usize] {
+    /// 값 배열의 칸 순서로 적은 콤보들. 값 배열의 길이가 이것의 길이다.
+    pub(crate) fn union(&self) -> &[Combo] {
+        &self.union
+    }
+
+    pub(crate) fn slots(&self, player: Player) -> &[usize] {
         match player {
             Player::Oop => &self.oop,
             Player::Ip => &self.ip,
@@ -192,18 +217,25 @@ impl ActionTable {
     }
 
     /// 콤보마다 양수 값에 비례하는 액션 빈도를 구한다. 양수가 없으면 균등하게 나눈다.
-    /// `combos`에 없는 콤보의 빈도는 0이다.
-    pub(crate) fn frequencies(&self, action_count: usize, combos: &[usize]) -> Vec<ComboValues> {
+    ///
+    /// 결과는 길이 `width`인 값 배열을 액션 순서로 이어 붙인 것이다. `slots`는 저장한 콤보의
+    /// 칸 번호이고, 나머지 칸의 빈도는 0이다.
+    pub(crate) fn frequencies(
+        &self,
+        action_count: usize,
+        slots: &[usize],
+        width: usize,
+    ) -> Vec<f64> {
         let uniform = 1.0 / action_count as f64;
-        let mut frequencies = vec![ZEROS; action_count];
-        for (slot, &combo) in combos.iter().enumerate() {
+        let mut frequencies = zeros(action_count * width);
+        for (stored, &slot) in slots.iter().enumerate() {
             let value = |action: usize| {
-                let index = action * combos.len() + slot;
+                let index = action * slots.len() + stored;
                 f64::from(self.0.get(index).map_or(0.0, |v| v.max(0.0)))
             };
             let sum: f64 = (0..action_count).map(value).sum();
-            for (action, row) in frequencies.iter_mut().enumerate() {
-                row[combo] = if sum > 0.0 {
+            for (action, row) in frequencies.chunks_exact_mut(width).enumerate() {
+                row[slot] = if sum > 0.0 {
                     value(action) / sum
                 } else {
                     uniform
@@ -270,7 +302,7 @@ impl TreeSize {
         let entries: u64 = [Player::Oop, Player::Ip]
             .iter()
             .zip(self.actions)
-            .map(|(&player, actions)| actions * layout.combos(player).len() as u64)
+            .map(|(&player, actions)| actions * layout.slots(player).len() as u64)
             .sum();
         let tables = entries * 2 * size_of::<f32>() as u64;
         // 노드마다 따로 잡는 수~수십 KB 블록은 할당기가 더 큰 크기로 올려 준다. macOS에서 잰
