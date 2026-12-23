@@ -59,6 +59,7 @@ fn toy_spot(oop_range: Vec<Combo>, ip_range: Vec<Combo>, bet_size: f64) -> SpotC
         bet_tree: one_bet(bet_size),
         target_exploitability: 0.0001,
         max_iterations: 2_000,
+        threads: 0,
     }
 }
 
@@ -152,6 +153,7 @@ fn blocker_spot() -> SpotConfig {
         bet_tree: one_bet(0.75),
         target_exploitability: 0.0,
         max_iterations: 30,
+        threads: 0,
     }
 }
 

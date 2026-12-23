@@ -1,9 +1,11 @@
 //! DCFR(Discounted CFR) 반복.
 
+use rayon::prelude::*;
+
 use crate::board::Board;
 use crate::spot::Player;
 use crate::tree::{Decision, Node};
-use crate::values::{ComboValues, ZEROS, add, product, reach_after_deal};
+use crate::values::{ComboValues, ZEROS, add, product, reach_after_deal, sum_in_parallel};
 
 const ALPHA: f64 = 1.5;
 const BETA: f64 = 0.0;
@@ -91,20 +93,14 @@ pub(crate) fn update(
         }
         Node::Chance(children) => {
             let reach = reach_after_deal(opponent_reach, children.len());
-            let mut values = ZEROS;
-            out.fill(0.0);
-            for (child, runout) in children.iter_mut().zip(board.runouts()) {
-                update(
-                    child,
-                    runout,
-                    hero,
-                    hero_reach,
-                    &reach,
-                    discount,
-                    &mut values,
-                );
-                add(out, &values);
-            }
+            // 카드마다의 서브트리는 서로 겹치지 않아 동시에 갱신할 수 있다.
+            sum_in_parallel(
+                children.par_iter_mut().zip(board.runouts()),
+                |(child, runout), values| {
+                    update(child, runout, hero, hero_reach, &reach, discount, values);
+                },
+                out,
+            );
         }
         Node::Terminal(terminal) => terminal.values(board, hero, opponent_reach, out),
     }

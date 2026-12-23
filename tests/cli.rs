@@ -59,6 +59,7 @@ fn output_matches_the_library_result() {
         },
         target_exploitability: 0.002,
         max_iterations: 500,
+        threads: 0,
     })
     .unwrap();
     let root = expected.root();

@@ -56,6 +56,9 @@ pub struct SpotConfig {
     /// 이 값 이하가 되면 멈춘다. 시작 팟 대비 비율이다.
     pub target_exploitability: f64,
     pub max_iterations: u32,
+    /// 풀이에 쓸 스레드 수. 0이면 논리 코어 수만큼 쓰고, 1이면 스레드 하나로 푼다. 스레드
+    /// 수가 달라도 결과는 같다.
+    pub threads: usize,
 }
 
 /// 벳 트리와 풀이 설정만 채운 기본값이다. 보드, 레인지, 칩은 비어 있어 직접 넣어야 한다.
@@ -71,6 +74,7 @@ impl Default for SpotConfig {
             bet_tree: BetTree::default(),
             target_exploitability: 0.005,
             max_iterations: 10_000,
+            threads: 0,
         }
     }
 }
@@ -148,6 +152,7 @@ pub(crate) struct Spot {
     pub(crate) stack: f64,
     pub(crate) target_exploitability: f64,
     pub(crate) max_iterations: u32,
+    pub(crate) threads: usize,
 }
 
 impl Spot {
@@ -209,6 +214,7 @@ impl Spot {
             stack: config.effective_stack / config.starting_pot,
             target_exploitability,
             max_iterations: config.max_iterations,
+            threads: config.threads,
         })
     }
 

@@ -119,6 +119,8 @@ struct ConfigJson {
     bet_tree: BetTreeJson,
     target_exploitability: Option<f64>,
     max_iterations: Option<u32>,
+    /// 0이거나 생략하면 논리 코어 수만큼 쓴다.
+    threads: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +183,7 @@ impl ConfigJson {
                 .target_exploitability
                 .unwrap_or(defaults.target_exploitability),
             max_iterations: self.max_iterations.unwrap_or(defaults.max_iterations),
+            threads: self.threads.unwrap_or(defaults.threads),
         })
     }
 }

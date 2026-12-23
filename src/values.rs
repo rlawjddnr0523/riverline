@@ -1,5 +1,7 @@
 //! 콤보 1,326개의 값을 담는 배열과 원소별 연산.
 
+use rayon::prelude::*;
+
 use crate::combo::Combo;
 
 /// 콤보 인덱스마다 값 하나.
@@ -32,4 +34,24 @@ pub(crate) fn dot(a: &ComboValues, b: &ComboValues) -> f64 {
 pub(crate) fn reach_after_deal(opponent_reach: &ComboValues, card_count: usize) -> ComboValues {
     let share = 1.0 / (card_count - 4) as f64;
     opponent_reach.map(|reach| reach * share)
+}
+
+/// 카드마다의 값을 병렬로 구해 `out`에 합한다. 더하는 순서는 카드 순서로 고정해서, 스레드
+/// 수나 실행 순서가 달라도 결과가 비트 단위로 같다.
+pub(crate) fn sum_in_parallel<T: Send>(
+    cards: impl IndexedParallelIterator<Item = T>,
+    value: impl Fn(T, &mut ComboValues) + Sync,
+    out: &mut ComboValues,
+) {
+    let per_card: Vec<ComboValues> = cards
+        .map(|card| {
+            let mut values = ZEROS;
+            value(card, &mut values);
+            values
+        })
+        .collect();
+    out.fill(0.0);
+    for values in &per_card {
+        add(out, values);
+    }
 }

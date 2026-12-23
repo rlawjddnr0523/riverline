@@ -3,6 +3,8 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use rayon::{ThreadPool, ThreadPoolBuilder};
+
 use crate::board::{Board, unseen};
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
@@ -39,6 +41,8 @@ pub fn solve_with_progress(
         spot.previous_aggressor,
     );
 
+    let pool = thread_pool(spot.threads);
+
     let mut values = ZEROS;
     let mut iterations = 0;
     let mut update_time = Duration::ZERO;
@@ -46,23 +50,25 @@ pub fn solve_with_progress(
         iterations += 1;
         let discount = Discount::at(iterations);
         let update_started = Instant::now();
-        for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
-            dcfr::update(
-                &mut root,
-                &board,
-                hero,
-                own,
-                opponent,
-                discount,
-                &mut values,
-            );
-        }
+        pool.install(|| {
+            for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
+                dcfr::update(
+                    &mut root,
+                    &board,
+                    hero,
+                    own,
+                    opponent,
+                    discount,
+                    &mut values,
+                );
+            }
+        });
 
         update_time += update_started.elapsed();
 
         let is_last = iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
-            let exploitability = exploitability(&root, &board, &oop, &ip);
+            let exploitability = pool.install(|| exploitability(&root, &board, &oop, &ip));
             progress(iterations, exploitability);
             if is_last || exploitability <= spot.target_exploitability {
                 break exploitability;
@@ -73,6 +79,7 @@ pub fn solve_with_progress(
     Ok(Solution {
         root,
         board,
+        pool,
         spot,
         exploitability,
         iterations,
@@ -80,6 +87,18 @@ pub fn solve_with_progress(
         iteration_time: update_time / iterations,
         peak_memory_bytes: memory::peak_bytes(),
     })
+}
+
+/// 트리를 순회하는 스레드의 스택 크기. 재귀 단계마다 콤보 배열을 몇 개씩 두고, 기다리는
+/// 스레드가 다른 작업을 받아 더 깊어질 수 있어 기본값 2MB로는 모자란다.
+const STACK_SIZE: usize = 16 << 20;
+
+fn thread_pool(threads: usize) -> ThreadPool {
+    ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(STACK_SIZE)
+        .build()
+        .expect("운영체제가 풀이 스레드를 만들지 못했습니다")
 }
 
 /// `board` 다음에 카드가 깔리는 스트리트의 이름.
@@ -190,6 +209,8 @@ pub struct Solution {
     root: Node,
     /// 루트의 보드.
     board: Board,
+    /// 풀 때 쓴 스레드. 노드 조회도 여기서 순회한다.
+    pool: ThreadPool,
     spot: Spot,
     exploitability: f64,
     iterations: u32,
@@ -321,14 +342,17 @@ impl Solution {
         let mut compatible = ZEROS;
         at.board.compatible_reach(opponent_reach, &mut compatible);
         let mut values = ZEROS;
-        node_values(
-            at.node,
-            at.board,
-            player,
-            Play::Average,
-            opponent_reach,
-            &mut values,
-        );
+        let (node, board) = (at.node, at.board);
+        self.pool.install(|| {
+            node_values(
+                node,
+                board,
+                player,
+                Play::Average,
+                opponent_reach,
+                &mut values,
+            );
+        });
         let mut showdown = ZEROS;
         at.board
             .showdown_over_runouts(opponent_reach, &mut showdown);
