@@ -16,6 +16,11 @@ use gto_solver::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Windows 기본 할당자로는 풀이가 몇 배 느려진다.
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let is_option = |arg: &OsString| arg.to_string_lossy().starts_with("--");

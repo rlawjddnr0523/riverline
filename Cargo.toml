@@ -10,6 +10,10 @@ rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 
+# Windows 기본 할당자는 풀이 중의 잦은 큰 할당에서 병목이 된다.
+[target.'cfg(windows)'.dependencies]
+mimalloc = "0.1.52"
+
 [profile.release]
 lto = true
 codegen-units = 1
