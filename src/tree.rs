@@ -6,7 +6,6 @@ use crate::board::Board;
 use crate::card::CardSet;
 use crate::combo::Combo;
 use crate::spot::Player;
-use crate::values::zeros;
 
 /// 벳 크기 하나.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -218,23 +217,28 @@ impl ActionTable {
 
     /// 콤보마다 양수 값에 비례하는 액션 빈도를 구한다. 양수가 없으면 균등하게 나눈다.
     ///
-    /// 결과는 길이 `width`인 값 배열을 액션 순서로 이어 붙인 것이다. `slots`는 저장한 콤보의
-    /// 칸 번호이고, 나머지 칸의 빈도는 0이다.
+    /// 결과는 길이 `width`인 값 배열을 액션 순서로 이어 붙인 것이고 `out`의 모든 칸에 쓴다.
+    /// `slots`는 저장한 콤보의 칸 번호이며 겹치지 않는다. 나머지 칸의 빈도는 0이다.
     pub(crate) fn frequencies(
         &self,
         action_count: usize,
         slots: &[usize],
         width: usize,
-    ) -> Vec<f64> {
+        out: &mut [f64],
+    ) {
+        debug_assert_eq!(out.len(), action_count * width);
         let uniform = 1.0 / action_count as f64;
-        let mut frequencies = zeros(action_count * width);
+        // 저장한 콤보가 모든 칸이면 아래에서 다 쓴다.
+        if slots.len() < width {
+            out.fill(0.0);
+        }
         for (stored, &slot) in slots.iter().enumerate() {
             let value = |action: usize| {
                 let index = action * slots.len() + stored;
                 f64::from(self.0.get(index).map_or(0.0, |v| v.max(0.0)))
             };
             let sum: f64 = (0..action_count).map(value).sum();
-            for (action, row) in frequencies.chunks_exact_mut(width).enumerate() {
+            for (action, row) in out.chunks_exact_mut(width).enumerate() {
                 row[slot] = if sum > 0.0 {
                     value(action) / sum
                 } else {
@@ -242,7 +246,6 @@ impl ActionTable {
                 };
             }
         }
-        frequencies
     }
 }
 

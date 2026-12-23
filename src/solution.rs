@@ -165,16 +165,18 @@ fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> Fir
     let player = decision.player;
     let width = layout.union().len();
     let slots = layout.slots(player);
-    let frequencies = decision
+    let mut frequencies = zeros(decision.actions.len() * width);
+    decision
         .strategy_sum
-        .frequencies(decision.actions.len(), slots, width);
+        .frequencies(decision.actions.len(), slots, width, &mut frequencies);
     let opponent = match player {
         Player::Oop => Player::Ip,
         Player::Ip => Player::Oop,
     };
     let mut compatible = zeros(width);
     board.compatible_reach(&spot.initial_reach(layout, opponent), &mut compatible);
-    let pairs = product(&spot.initial_reach(layout, player), &compatible);
+    let mut pairs = zeros(width);
+    product(&spot.initial_reach(layout, player), &compatible, &mut pairs);
     FirstChoice {
         player,
         actions: decision.actions.clone(),
@@ -422,11 +424,16 @@ impl Solution {
 
     /// 액션 순서로 이어 붙인 콤보별 평균 전략.
     fn average_strategy(&self, decision: &Decision) -> Vec<f64> {
+        let actions = decision.actions.len();
+        let width = self.layout.union().len();
+        let mut strategy = zeros(actions * width);
         decision.strategy_sum.frequencies(
-            decision.actions.len(),
+            actions,
             self.layout.slots(decision.player),
-            self.layout.union().len(),
-        )
+            width,
+            &mut strategy,
+        );
+        strategy
     }
 
     fn start(&self) -> Location<'_> {
@@ -469,7 +476,8 @@ impl Solution {
             .showdown_over_runouts(opponent_reach, &mut showdown);
 
         // 콤보와 상대 콤보의 조합이 이 노드에 올 확률이다.
-        let pairs = product(reach, &compatible);
+        let mut pairs = zeros(width);
+        product(reach, &compatible, &mut pairs);
         let combos: Vec<ComboStrategy> = self
             .spot
             .range(player)
@@ -531,12 +539,16 @@ impl Location<'_> {
             Player::Ip => &mut self.ip_reach,
         };
         let width = reach.len();
-        let frequencies = decision.strategy_sum.frequencies(
+        let mut frequencies = zeros(decision.actions.len() * width);
+        decision.strategy_sum.frequencies(
             decision.actions.len(),
             layout.slots(decision.player),
             width,
+            &mut frequencies,
         );
-        *reach = product(reach, &frequencies[index * width..][..width]);
+        for (reach, frequency) in reach.iter_mut().zip(&frequencies[index * width..][..width]) {
+            *reach *= frequency;
+        }
         self.node = &decision.children[index];
     }
 }

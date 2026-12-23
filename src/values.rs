@@ -3,15 +3,77 @@
 //! 배열의 칸은 두 레인지의 합집합에 든 콤보이고, 칸 번호는 [`Layout`](crate::tree::Layout)이
 //! 정한다. 길이는 스팟마다 다르며 한 번의 풀이 안에서는 모두 같다.
 
+use std::cell::RefCell;
+use std::ops::{Deref, DerefMut};
+
 use rayon::prelude::*;
+
+thread_local! {
+    /// 다 쓴 [`Scratch`]의 배열. 순회는 재귀라서 마지막에 반납한 것을 먼저 다시 꺼내면
+    /// 배열마다 같은 깊이에서 쓰여, 필요한 크기로 한 번 자란 뒤에는 새로 잡지 않는다.
+    static SPARE: RefCell<Vec<Vec<f64>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 잠깐 쓰고 버리는 배열. 스레드마다 모아 두고 다시 쓰므로 **내용이 정해져 있지 않다.**
+/// 읽기 전에 모든 칸을 써야 한다.
+///
+/// 보관함은 꺼내고 넣을 때만 빌린다. 그래서 배열을 든 채로 재귀하거나 rayon 작업을 기다려도
+/// 되고, 기다리는 동안 이 스레드가 받은 다른 작업은 다른 배열을 꺼내 간다.
+pub(crate) struct Scratch {
+    /// `len` 이상이다. 줄이지 않아야 다음에 늘릴 때 0으로 채우지 않는다.
+    buffer: Vec<f64>,
+    len: usize,
+}
+
+pub(crate) fn scratch(len: usize) -> Scratch {
+    let mut buffer = SPARE.with_borrow_mut(Vec::pop).unwrap_or_default();
+    if buffer.len() < len {
+        buffer.resize(len, 0.0);
+    }
+    Scratch { buffer, len }
+}
+
+impl Deref for Scratch {
+    type Target = [f64];
+
+    fn deref(&self) -> &[f64] {
+        &self.buffer[..self.len]
+    }
+}
+
+impl DerefMut for Scratch {
+    fn deref_mut(&mut self) -> &mut [f64] {
+        &mut self.buffer[..self.len]
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let buffer = std::mem::take(&mut self.buffer);
+        SPARE.with_borrow_mut(|spare| spare.push(buffer));
+    }
+}
 
 pub(crate) fn zeros(len: usize) -> Vec<f64> {
     vec![0.0; len]
 }
 
-pub(crate) fn product(a: &[f64], b: &[f64]) -> Vec<f64> {
-    debug_assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(a, b)| a * b).collect()
+/// 원소별 곱을 `out`의 모든 칸에 쓴다.
+pub(crate) fn product(a: &[f64], b: &[f64], out: &mut [f64]) {
+    debug_assert_eq!(a.len(), out.len());
+    debug_assert_eq!(b.len(), out.len());
+    for ((out, a), b) in out.iter_mut().zip(a).zip(b) {
+        *out = a * b;
+    }
+}
+
+/// `out`에 `a`와 `b`의 원소별 곱을 더한다.
+pub(crate) fn add_product(out: &mut [f64], a: &[f64], b: &[f64]) {
+    debug_assert_eq!(a.len(), out.len());
+    debug_assert_eq!(b.len(), out.len());
+    for ((out, a), b) in out.iter_mut().zip(a).zip(b) {
+        *out += a * b;
+    }
 }
 
 pub(crate) fn add(out: &mut [f64], values: &[f64]) {
@@ -29,29 +91,32 @@ pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// 카드 `card_count`장 중 한 장이 깔리는 확률을 상대의 도달 확률에 곱한다.
 ///
 /// 두 플레이어의 홀카드 네 장은 깔릴 수 없으므로 실제 후보는 `card_count - 4`장이다. 홀카드와
-/// 겹치는 콤보는 다음 보드에서 빠지므로 도달 확률을 따로 지우지 않아도 된다.
-pub(crate) fn reach_after_deal(opponent_reach: &[f64], card_count: usize) -> Vec<f64> {
+/// 겹치는 콤보는 다음 보드에서 빠지므로 도달 확률을 따로 지우지 않아도 된다. 결과는 `out`의
+/// 모든 칸에 쓴다.
+pub(crate) fn reach_after_deal(opponent_reach: &[f64], card_count: usize, out: &mut [f64]) {
+    debug_assert_eq!(opponent_reach.len(), out.len());
     let share = 1.0 / (card_count - 4) as f64;
-    opponent_reach.iter().map(|reach| reach * share).collect()
+    for (out, reach) in out.iter_mut().zip(opponent_reach) {
+        *out = reach * share;
+    }
 }
 
 /// 카드마다의 값을 병렬로 구해 `out`에 합한다. 더하는 순서는 카드 순서로 고정해서, 스레드
 /// 수나 실행 순서가 달라도 결과가 비트 단위로 같다.
+///
+/// `value`는 받은 배열의 모든 칸을 써야 한다. 들어 있는 값은 정해져 있지 않다.
 pub(crate) fn sum_in_parallel<T: Send>(
     cards: impl IndexedParallelIterator<Item = T>,
     value: impl Fn(T, &mut [f64]) + Sync,
     out: &mut [f64],
 ) {
     let len = out.len();
-    let per_card: Vec<Vec<f64>> = cards
-        .map(|card| {
-            let mut values = zeros(len);
-            value(card, &mut values);
-            values
-        })
-        .collect();
+    let mut per_card = scratch(cards.len() * len);
+    cards
+        .zip(per_card.par_chunks_exact_mut(len))
+        .for_each(|(card, values)| value(card, values));
     out.fill(0.0);
-    for values in &per_card {
+    for values in per_card.chunks_exact(len) {
         add(out, values);
     }
 }

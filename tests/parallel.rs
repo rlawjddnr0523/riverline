@@ -51,3 +51,29 @@ fn one_thread_and_many_threads_give_the_same_result() {
 fn solving_twice_with_many_threads_gives_the_same_result() {
     assert_same(&flop_spot(4), &flop_spot(4));
 }
+
+/// 루트 보드 조회까지 포함해 한 스팟을 풀고 확인한 결과.
+fn solved(config: &SpotConfig) -> (f64, Vec<NodeStrategy>) {
+    let solution = solve(config).unwrap();
+    (solution.exploitability(), nodes(&solution))
+}
+
+/// 엔진은 임시 배열을 스레드마다 모아 두고 다시 쓴다. 배열 길이가 다른 스팟을 같은 스레드에서
+/// 번갈아 풀고 조회해도, 아무것도 풀지 않은 스레드에서 처음 푼 것과 같아야 한다.
+#[test]
+fn spots_of_different_sizes_in_one_process_do_not_affect_each_other() {
+    let narrow = flop_spot(1);
+    let wide = SpotConfig {
+        oop_range: "22+,AKs,KQs,QJs".parse().unwrap(),
+        ip_range: "AQs,AJs,JTs,T9s,88:0.5".parse().unwrap(),
+        ..flop_spot(1)
+    };
+    let alone = |config: &SpotConfig| {
+        std::thread::scope(|scope| scope.spawn(|| solved(config)).join().unwrap())
+    };
+    let (narrow_alone, wide_alone) = (alone(&narrow), alone(&wide));
+    for _ in 0..2 {
+        assert_eq!(solved(&wide), wide_alone);
+        assert_eq!(solved(&narrow), narrow_alone);
+    }
+}

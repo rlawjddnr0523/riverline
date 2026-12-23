@@ -3,7 +3,7 @@
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::evaluator::{HandRank, evaluate};
-use crate::values::{add, reach_after_deal, zeros};
+use crate::values::{add, reach_after_deal, scratch};
 
 struct RankedCombo {
     /// 값 배열의 칸 번호.
@@ -90,8 +90,9 @@ impl Board {
         if self.runouts.is_empty() {
             return self.showdown(opponent_reach, out);
         }
-        let reach = reach_after_deal(opponent_reach, self.runouts.len());
-        let mut values = zeros(out.len());
+        let mut reach = scratch(out.len());
+        reach_after_deal(opponent_reach, self.runouts.len(), &mut reach);
+        let mut values = scratch(out.len());
         out.fill(0.0);
         for runout in &self.runouts {
             runout.showdown_over_runouts(&reach, &mut values);

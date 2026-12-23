@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use crate::board::Board;
 use crate::spot::Player;
 use crate::tree::{Decision, Layout, Node};
-use crate::values::{add, product, reach_after_deal, sum_in_parallel, zeros};
+use crate::values::{add, add_product, product, reach_after_deal, scratch, sum_in_parallel};
 
 const ALPHA: f64 = 1.5;
 const BETA: f64 = 0.0;
@@ -46,7 +46,8 @@ pub(crate) struct Pass<'a> {
 
 /// 노드 아래를 한 번 순회하며 `hero`의 누적값을 갱신하고, `hero`의 콤보별 가치를 `out`에 쓴다.
 ///
-/// 가치는 상대의 도달 확률로만 가중한 counterfactual value다.
+/// 가치는 상대의 도달 확률로만 가중한 counterfactual value다. `out`에 들어 있던 값은 읽지 않고
+/// 모든 칸을 덮어쓴다.
 pub(crate) fn update(
     node: &mut Node,
     board: &Board,
@@ -64,10 +65,13 @@ pub(crate) fn update(
         Node::Decision(decision) if decision.player == hero => {
             let slots = layout.slots(hero);
             let width = out.len();
-            let strategy = decision
+            let actions = decision.actions.len();
+            let mut strategy = scratch(actions * width);
+            decision
                 .regrets
-                .frequencies(decision.actions.len(), slots, width);
-            let mut action_values = zeros(strategy.len());
+                .frequencies(actions, slots, width, &mut strategy);
+            let mut action_values = scratch(actions * width);
+            let mut reach = scratch(width);
             out.fill(0.0);
             for ((child, frequencies), values) in decision
                 .children
@@ -75,11 +79,9 @@ pub(crate) fn update(
                 .zip(strategy.chunks_exact(width))
                 .zip(action_values.chunks_exact_mut(width))
             {
-                let reach = product(hero_reach, frequencies);
+                product(hero_reach, frequencies, &mut reach);
                 update(child, board, pass, &reach, opponent_reach, values);
-                for ((out, frequency), value) in out.iter_mut().zip(frequencies).zip(&*values) {
-                    *out += frequency * *value;
-                }
+                add_product(out, frequencies, values);
             }
             accumulate(
                 decision,
@@ -93,25 +95,30 @@ pub(crate) fn update(
         }
         Node::Decision(decision) => {
             let width = out.len();
-            let strategy = decision.regrets.frequencies(
-                decision.actions.len(),
+            let actions = decision.actions.len();
+            let mut strategy = scratch(actions * width);
+            decision.regrets.frequencies(
+                actions,
                 layout.slots(decision.player),
                 width,
+                &mut strategy,
             );
-            let mut values = zeros(width);
+            let mut values = scratch(width);
+            let mut reach = scratch(width);
             out.fill(0.0);
             for (child, frequencies) in decision
                 .children
                 .iter_mut()
                 .zip(strategy.chunks_exact(width))
             {
-                let reach = product(opponent_reach, frequencies);
+                product(opponent_reach, frequencies, &mut reach);
                 update(child, board, pass, hero_reach, &reach, &mut values);
                 add(out, &values);
             }
         }
         Node::Chance(children) => {
-            let reach = reach_after_deal(opponent_reach, children.len());
+            let mut reach = scratch(out.len());
+            reach_after_deal(opponent_reach, children.len(), &mut reach);
             // 카드마다의 서브트리는 서로 겹치지 않아 동시에 갱신할 수 있다.
             sum_in_parallel(
                 children.par_iter_mut().zip(board.runouts()),
