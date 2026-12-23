@@ -4,7 +4,6 @@ use std::fmt;
 
 use crate::board::Board;
 use crate::card::CardSet;
-use crate::combo::Combo;
 use crate::spot::Player;
 use crate::values::{ComboValues, ZEROS};
 
@@ -153,41 +152,65 @@ pub(crate) struct Decision {
     pub(crate) strategy_sum: ActionTable,
 }
 
-/// 액션마다 콤보 1,326개의 누적값을 한 행씩 담은 표.
-pub(crate) struct ActionTable(Vec<[f32; Combo::COUNT]>);
+/// 두 플레이어가 누적값을 저장하는 콤보의 인덱스. 시작 레인지에 든 콤보뿐이다.
+///
+/// 레인지 밖의 콤보는 도달 확률이 0이라 어느 값에도 영향을 주지 않으므로 저장하지 않는다.
+pub(crate) struct Layout {
+    oop: Vec<usize>,
+    ip: Vec<usize>,
+}
 
-impl ActionTable {
-    fn new(action_count: usize) -> ActionTable {
-        ActionTable(vec![[0.0; Combo::COUNT]; action_count])
+impl Layout {
+    pub(crate) fn new(oop: Vec<usize>, ip: Vec<usize>) -> Layout {
+        Layout { oop, ip }
     }
 
-    pub(crate) fn rows_mut(&mut self) -> impl Iterator<Item = &mut [f32; Combo::COUNT]> {
-        self.0.iter_mut()
+    pub(crate) fn combos(&self, player: Player) -> &[usize] {
+        match player {
+            Player::Oop => &self.oop,
+            Player::Ip => &self.ip,
+        }
+    }
+}
+
+/// 액션마다 [`Layout`]의 콤보별 누적값을 한 행씩 이어 담은 표. 행의 길이가 플레이어마다
+/// 달라서, 처음 갱신할 때 0으로 채워 만든다.
+#[derive(Default)]
+pub(crate) struct ActionTable(Vec<f32>);
+
+impl ActionTable {
+    /// 액션 `action_count`개, 콤보 `combo_count`개의 행들. 아직 없으면 만든다.
+    pub(crate) fn rows_mut(
+        &mut self,
+        action_count: usize,
+        combo_count: usize,
+    ) -> impl Iterator<Item = &mut [f32]> {
+        if self.0.is_empty() {
+            self.0 = vec![0.0; action_count * combo_count];
+        }
+        self.0.chunks_exact_mut(combo_count)
     }
 
     /// 콤보마다 양수 값에 비례하는 액션 빈도를 구한다. 양수가 없으면 균등하게 나눈다.
-    pub(crate) fn frequencies(&self) -> Vec<ComboValues> {
-        let mut sums = ZEROS;
-        for row in &self.0 {
-            for (sum, &value) in sums.iter_mut().zip(row) {
-                *sum += f64::from(value.max(0.0));
+    /// `combos`에 없는 콤보의 빈도는 0이다.
+    pub(crate) fn frequencies(&self, action_count: usize, combos: &[usize]) -> Vec<ComboValues> {
+        let uniform = 1.0 / action_count as f64;
+        let mut frequencies = vec![ZEROS; action_count];
+        for (slot, &combo) in combos.iter().enumerate() {
+            let value = |action: usize| {
+                let index = action * combos.len() + slot;
+                f64::from(self.0.get(index).map_or(0.0, |v| v.max(0.0)))
+            };
+            let sum: f64 = (0..action_count).map(value).sum();
+            for (action, row) in frequencies.iter_mut().enumerate() {
+                row[combo] = if sum > 0.0 {
+                    value(action) / sum
+                } else {
+                    uniform
+                };
             }
         }
-        let uniform = 1.0 / self.0.len() as f64;
-        self.0
-            .iter()
-            .map(|row| {
-                let mut frequencies = ZEROS;
-                for ((frequency, &value), sum) in frequencies.iter_mut().zip(row).zip(sums) {
-                    *frequency = if sum > 0.0 {
-                        f64::from(value.max(0.0)) / sum
-                    } else {
-                        uniform
-                    };
-                }
-                frequencies
-            })
-            .collect()
+        frequencies
     }
 }
 
@@ -206,8 +229,8 @@ impl TreeNode for Node {
         Node::Decision(Decision {
             player,
             invested,
-            regrets: ActionTable::new(actions.len()),
-            strategy_sum: ActionTable::new(actions.len()),
+            regrets: ActionTable::default(),
+            strategy_sum: ActionTable::default(),
             actions,
             children,
         })
@@ -228,35 +251,44 @@ impl TreeNode for Node {
 pub(crate) struct TreeSize {
     pub(crate) nodes: u64,
     pub(crate) decision_nodes: u64,
-    /// 모든 결정 노드의 액션 수 합.
-    actions: u64,
+    /// 플레이어별 결정 노드의 액션 수 합. OOP, IP 순이다.
+    actions: [u64; 2],
 }
 
 impl TreeSize {
     fn add(&mut self, other: &TreeSize, times: u64) {
         self.nodes += other.nodes * times;
         self.decision_nodes += other.decision_nodes * times;
-        self.actions += other.actions * times;
+        for (actions, other) in self.actions.iter_mut().zip(other.actions) {
+            *actions += other * times;
+        }
     }
 
     /// 이 크기의 [`Node`] 트리가 차지하는 바이트 수.
-    pub(crate) fn memory_bytes(&self) -> u64 {
+    pub(crate) fn memory_bytes(&self, layout: &Layout) -> u64 {
         // 액션마다 regret과 strategy 누적값 한 행씩이다.
-        let tables = self.actions * 2 * size_of::<[f32; Combo::COUNT]>() as u64;
+        let entries: u64 = [Player::Oop, Player::Ip]
+            .iter()
+            .zip(self.actions)
+            .map(|(&player, actions)| actions * layout.combos(player).len() as u64)
+            .sum();
+        let tables = entries * 2 * size_of::<f32>() as u64;
         // 노드마다 따로 잡는 수~수십 KB 블록은 할당기가 더 큰 크기로 올려 준다. macOS에서 잰
         // 최대 25%를 여유로 잡는다. Windows에서는 그만큼 넉넉한 예상이 된다.
         let allocator_slack = tables / 4;
-        let actions = self.actions * size_of::<Action>() as u64;
+        let actions = self.actions.iter().sum::<u64>() * size_of::<Action>() as u64;
         self.nodes * size_of::<Node>() as u64 + actions + tables + allocator_slack
     }
 }
 
 impl TreeNode for TreeSize {
-    fn decision(_: Player, _: f64, branches: Vec<(Action, TreeSize)>) -> TreeSize {
+    fn decision(player: Player, _: f64, branches: Vec<(Action, TreeSize)>) -> TreeSize {
+        let mut actions = [0; 2];
+        actions[usize::from(player == Player::Ip)] = branches.len() as u64;
         let mut size = TreeSize {
             nodes: 1,
             decision_nodes: 1,
-            actions: branches.len() as u64,
+            actions,
         };
         for (_, child) in &branches {
             size.add(child, 1);

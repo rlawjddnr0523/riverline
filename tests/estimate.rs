@@ -2,6 +2,9 @@
 
 use gto_solver::{BetSize, BetTree, SpotConfig, SpotError, estimate, parse_cards};
 
+/// 100bb 싱글 레이즈드 팟에서 쓸 만한 넓은 레인지.
+const WIDE: &str = "22+,A2s+,K9s+,Q9s+,J9s+,T9s,98s,87s,76s,ATo+,KJo+,QJo";
+
 /// 벳 크기가 `flop`, `turn`, `river`이고 레이즈가 없는 스팟.
 fn spot(board: &str, flop: &[f64], turn: &[f64], river: &[f64]) -> SpotConfig {
     let sizes = |fractions: &[f64]| fractions.iter().map(|&f| BetSize::Pot(f)).collect();
@@ -47,12 +50,26 @@ fn a_tree_far_too_big_to_build_is_estimated_without_building_it() {
         bet_tree: BetTree::default(),
         starting_pot: 5.5,
         effective_stack: 97.5,
+        oop_range: WIDE.parse().unwrap(),
+        ip_range: WIDE.parse().unwrap(),
         ..spot("Ks7d2c", &[], &[], &[])
     };
     let estimate = estimate(&config).unwrap();
-    // 결정 노드마다 액션별로 콤보 1,326개의 regret과 strategy를 f32로 둔다.
-    assert!(estimate.memory_bytes > estimate.decision_nodes * 2 * 2 * 1326 * 4);
     assert!(estimate.memory_bytes > 6 * 1024 * 1024 * 1024);
+}
+
+#[test]
+fn only_the_combos_in_a_range_take_memory() {
+    let narrow = spot("Ks7d2c", &[0.5], &[0.5], &[0.5]);
+    let wide = SpotConfig {
+        oop_range: WIDE.parse().unwrap(),
+        ip_range: WIDE.parse().unwrap(),
+        ..narrow.clone()
+    };
+    let (narrow, wide) = (estimate(&narrow).unwrap(), estimate(&wide).unwrap());
+    assert_eq!(narrow.nodes, wide.nodes);
+    // 좁은 레인지에서는 콤보 수와 무관한 노드와 보드 목록이 대부분이다.
+    assert!(narrow.memory_bytes * 3 < wide.memory_bytes);
 }
 
 #[test]

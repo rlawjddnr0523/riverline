@@ -4,7 +4,7 @@ use rayon::prelude::*;
 
 use crate::board::Board;
 use crate::spot::Player;
-use crate::tree::{Decision, Node};
+use crate::tree::{Decision, Layout, Node};
 use crate::values::{ComboValues, ZEROS, add, product, reach_after_deal, sum_in_parallel};
 
 const ALPHA: f64 = 1.5;
@@ -35,21 +35,35 @@ impl Discount {
     }
 }
 
+/// 한 번의 순회 동안 바뀌지 않는 값.
+#[derive(Clone, Copy)]
+pub(crate) struct Pass<'a> {
+    pub(crate) layout: &'a Layout,
+    /// 누적값을 갱신하는 플레이어.
+    pub(crate) hero: Player,
+    pub(crate) discount: Discount,
+}
+
 /// 노드 아래를 한 번 순회하며 `hero`의 누적값을 갱신하고, `hero`의 콤보별 가치를 `out`에 쓴다.
 ///
 /// 가치는 상대의 도달 확률로만 가중한 counterfactual value다.
 pub(crate) fn update(
     node: &mut Node,
     board: &Board,
-    hero: Player,
+    pass: Pass,
     hero_reach: &ComboValues,
     opponent_reach: &ComboValues,
-    discount: Discount,
     out: &mut ComboValues,
 ) {
+    let Pass {
+        layout,
+        hero,
+        discount,
+    } = pass;
     match node {
         Node::Decision(decision) if decision.player == hero => {
-            let strategy = decision.regrets.frequencies();
+            let combos = layout.combos(hero);
+            let strategy = decision.regrets.frequencies(decision.actions.len(), combos);
             let mut action_values = vec![ZEROS; strategy.len()];
             out.fill(0.0);
             for ((child, frequencies), values) in decision
@@ -59,7 +73,7 @@ pub(crate) fn update(
                 .zip(&mut action_values)
             {
                 let reach = product(hero_reach, frequencies);
-                update(child, board, hero, &reach, opponent_reach, discount, values);
+                update(child, board, pass, &reach, opponent_reach, values);
                 for ((out, frequency), value) in out.iter_mut().zip(frequencies).zip(values) {
                     *out += frequency * *value;
                 }
@@ -70,24 +84,19 @@ pub(crate) fn update(
                 &action_values,
                 out,
                 hero_reach,
+                combos,
                 discount,
             );
         }
         Node::Decision(decision) => {
-            let strategy = decision.regrets.frequencies();
+            let strategy = decision
+                .regrets
+                .frequencies(decision.actions.len(), layout.combos(decision.player));
             let mut values = ZEROS;
             out.fill(0.0);
             for (child, frequencies) in decision.children.iter_mut().zip(&strategy) {
                 let reach = product(opponent_reach, frequencies);
-                update(
-                    child,
-                    board,
-                    hero,
-                    hero_reach,
-                    &reach,
-                    discount,
-                    &mut values,
-                );
+                update(child, board, pass, hero_reach, &reach, &mut values);
                 add(out, &values);
             }
         }
@@ -97,7 +106,7 @@ pub(crate) fn update(
             sum_in_parallel(
                 children.par_iter_mut().zip(board.runouts()),
                 |(child, runout), values| {
-                    update(child, runout, hero, hero_reach, &reach, discount, values);
+                    update(child, runout, pass, hero_reach, &reach, values);
                 },
                 out,
             );
@@ -106,29 +115,35 @@ pub(crate) fn update(
     }
 }
 
-/// 할인한 누적 regret과 평균 전략에 이번 반복의 값을 더한다.
+/// 할인한 누적 regret과 평균 전략에 이번 반복의 값을 더한다. `combos`는 `decision`에서
+/// 행동하는 플레이어의 저장 콤보다.
 fn accumulate(
     decision: &mut Decision,
     strategy: &[ComboValues],
     action_values: &[ComboValues],
     node_values: &ComboValues,
     hero_reach: &ComboValues,
+    combos: &[usize],
     discount: Discount,
 ) {
-    for (row, values) in decision.regrets.rows_mut().zip(action_values) {
-        for ((regret, value), node_value) in row.iter_mut().zip(values).zip(node_values) {
+    let actions = decision.actions.len();
+    let regrets = decision.regrets.rows_mut(actions, combos.len());
+    for (row, values) in regrets.zip(action_values) {
+        for (regret, &combo) in row.iter_mut().zip(combos) {
             let previous = f64::from(*regret);
             let factor = if previous > 0.0 {
                 discount.positive_regret
             } else {
                 discount.negative_regret
             };
-            *regret = (previous * factor + value - node_value) as f32;
+            *regret = (previous * factor + values[combo] - node_values[combo]) as f32;
         }
     }
-    for (row, frequencies) in decision.strategy_sum.rows_mut().zip(strategy) {
-        for ((sum, frequency), reach) in row.iter_mut().zip(frequencies).zip(hero_reach) {
-            *sum = (f64::from(*sum) * discount.strategy + reach * frequency) as f32;
+    let sums = decision.strategy_sum.rows_mut(actions, combos.len());
+    for (row, frequencies) in sums.zip(strategy) {
+        for (sum, &combo) in row.iter_mut().zip(combos) {
+            let added = hero_reach[combo] * frequencies[combo];
+            *sum = (f64::from(*sum) * discount.strategy + added) as f32;
         }
     }
 }

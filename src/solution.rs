@@ -8,11 +8,11 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use crate::board::{Board, unseen};
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
-use crate::dcfr::{self, Discount};
+use crate::dcfr::{self, Discount, Pass};
 use crate::exploitability::{Play, exploitability, node_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
-use crate::tree::{Action, Decision, Node, TreeSize, game_tree};
+use crate::tree::{Action, Decision, Layout, Node, TreeSize, game_tree};
 use crate::values::{ComboValues, ZEROS, product};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
@@ -42,6 +42,7 @@ pub fn solve_with_progress(
     );
 
     let pool = thread_pool(spot.threads);
+    let layout = spot.layout();
 
     let mut values = ZEROS;
     let mut iterations = 0;
@@ -52,15 +53,12 @@ pub fn solve_with_progress(
         let update_started = Instant::now();
         pool.install(|| {
             for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
-                dcfr::update(
-                    &mut root,
-                    &board,
+                let pass = Pass {
+                    layout: &layout,
                     hero,
-                    own,
-                    opponent,
                     discount,
-                    &mut values,
-                );
+                };
+                dcfr::update(&mut root, &board, pass, own, opponent, &mut values);
             }
         });
 
@@ -68,7 +66,7 @@ pub fn solve_with_progress(
 
         let is_last = iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
-            let exploitability = pool.install(|| exploitability(&root, &board, &oop, &ip));
+            let exploitability = pool.install(|| exploitability(&root, &board, &layout, &oop, &ip));
             progress(iterations, exploitability);
             if is_last || exploitability <= spot.target_exploitability {
                 break exploitability;
@@ -80,6 +78,7 @@ pub fn solve_with_progress(
         root,
         board,
         pool,
+        layout,
         spot,
         exploitability,
         iterations,
@@ -129,7 +128,7 @@ pub fn estimate(config: &SpotConfig) -> Result<TreeEstimate, SpotError> {
     Ok(TreeEstimate {
         nodes: size.nodes,
         decision_nodes: size.decision_nodes,
-        memory_bytes: size.memory_bytes() + Board::memory_bytes(spot.board.len()),
+        memory_bytes: size.memory_bytes(&spot.layout()) + Board::memory_bytes(spot.board.len()),
     })
 }
 
@@ -211,6 +210,7 @@ pub struct Solution {
     board: Board,
     /// 풀 때 쓴 스레드. 노드 조회도 여기서 순회한다.
     pool: ThreadPool,
+    layout: Layout,
     spot: Spot,
     exploitability: f64,
     iterations: u32,
@@ -258,7 +258,7 @@ impl Solution {
         let mut at = self.start();
         for &action in path {
             let index = at.node.actions().iter().position(|&a| a == action)?;
-            at.act(index);
+            at.act(index, &self.layout);
         }
         match at.node {
             Node::Decision(decision) => Some(self.strategy(decision, &at)),
@@ -304,7 +304,7 @@ impl Solution {
                             found: found.to_string(),
                             available: actions.to_vec(),
                         })?;
-                    at.act(index);
+                    at.act(index, &self.layout);
                 }
             }
         }
@@ -318,6 +318,13 @@ impl Solution {
             }),
             Node::Terminal(_) => Err(PathError::HandOver { step }),
         }
+    }
+
+    fn average_strategy(&self, decision: &Decision) -> Vec<ComboValues> {
+        let combos = self.layout.combos(decision.player);
+        decision
+            .strategy_sum
+            .frequencies(decision.actions.len(), combos)
     }
 
     fn start(&self) -> Location<'_> {
@@ -337,7 +344,7 @@ impl Solution {
             Player::Oop => (&at.oop_reach, &at.ip_reach),
             Player::Ip => (&at.ip_reach, &at.oop_reach),
         };
-        let frequencies = decision.strategy_sum.frequencies();
+        let frequencies = self.average_strategy(decision);
 
         let mut compatible = ZEROS;
         at.board.compatible_reach(opponent_reach, &mut compatible);
@@ -347,6 +354,7 @@ impl Solution {
             node_values(
                 node,
                 board,
+                &self.layout,
                 player,
                 Play::Average,
                 opponent_reach,
@@ -422,7 +430,7 @@ struct Location<'a> {
 
 impl Location<'_> {
     /// 결정 노드의 `index`번째 행동을 따라간다.
-    fn act(&mut self, index: usize) {
+    fn act(&mut self, index: usize, layout: &Layout) {
         let node = self.node;
         let Node::Decision(decision) = node else {
             unreachable!("행동은 결정 노드에서만 고른다");
@@ -431,7 +439,11 @@ impl Location<'_> {
             Player::Oop => &mut self.oop_reach,
             Player::Ip => &mut self.ip_reach,
         };
-        *reach = product(reach, &decision.strategy_sum.frequencies()[index]);
+        let combos = layout.combos(decision.player);
+        let frequencies = decision
+            .strategy_sum
+            .frequencies(decision.actions.len(), combos);
+        *reach = product(reach, &frequencies[index]);
         self.node = &decision.children[index];
     }
 }

@@ -226,8 +226,8 @@ fn estimate_option_reports_the_tree_size_without_solving() {
     // 기본 벳 트리의 100bb 싱글 레이즈드 팟 플랍은 풀기에는 너무 크다.
     let config = json!({
         "board": "Ks7d2c",
-        "oop_range": "AA",
-        "ip_range": "KK",
+        "oop_range": "22+,A2s+,K9s+,Q9s+,J9s+,T9s,98s,87s,76s,ATo+,KJo+,QJo",
+        "ip_range": "22+,A2s+,K9s+,Q9s+,J9s+,T9s,98s,87s,76s,ATo+,KJo+,QJo",
         "starting_pot": 5.5,
         "effective_stack": 97.5
     });

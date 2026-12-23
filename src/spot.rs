@@ -5,7 +5,7 @@ use std::fmt;
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::range::Range;
-use crate::tree::{BetSize, BetTree};
+use crate::tree::{BetSize, BetTree, Layout};
 
 /// 헤즈업의 두 플레이어.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -216,6 +216,11 @@ impl Spot {
             max_iterations: config.max_iterations,
             threads: config.threads,
         })
+    }
+
+    pub(crate) fn layout(&self) -> Layout {
+        let indices = |range: &[(Combo, f32)]| range.iter().map(|(c, _)| c.index()).collect();
+        Layout::new(indices(&self.oop_range), indices(&self.ip_range))
     }
 
     pub(crate) fn range(&self, player: Player) -> &[(Combo, f32)] {
