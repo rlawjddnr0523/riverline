@@ -1,0 +1,2 @@
+# 줄바꿈 변환(git autocrlf)에 깨지지 않게 그대로 둔다.
+*.bin binary

@@ -14,8 +14,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::card::{Card, RANKS, SUITS};
+use crate::card::{Card, RANKS};
 use crate::combo::Combo;
+use crate::hand_class::{HandClass, combos_of};
 
 /// 콤보마다의 가중치(0~1). 가중치가 0인 콤보는 레인지에 없다.
 #[derive(Clone, PartialEq, Debug)]
@@ -132,7 +133,7 @@ fn expand(body: &str) -> Result<Vec<Combo>, ExpandError<'_>> {
     } else {
         vec![parse_class(body)?]
     };
-    Ok(classes.into_iter().flat_map(HandClass::combos).collect())
+    Ok(classes.into_iter().flat_map(ClassPattern::combos).collect())
 }
 
 /// `AsKh` 꼴이 아니면 `None`, 같은 카드 두 장이면 `Some(None)`.
@@ -145,9 +146,9 @@ fn parse_combo(text: &str) -> Option<Option<Combo>> {
     Some(Combo::new(first, second))
 }
 
-/// 핸드 클래스. `AK`처럼 수트를 정하지 않은 것은 수티드와 오프수트를 모두 뜻한다.
+/// 문자열에 적은 핸드 클래스. `AK`처럼 수트를 정하지 않은 것은 수티드와 오프수트를 모두 뜻한다.
 #[derive(Clone, Copy)]
-struct HandClass {
+struct ClassPattern {
     /// 랭크는 0(2)부터 12(A)까지이고 `high >= low`다. 같으면 페어다.
     high: usize,
     low: usize,
@@ -155,7 +156,18 @@ struct HandClass {
     suited: Option<bool>,
 }
 
-fn parse_class(text: &str) -> Result<HandClass, ExpandError<'_>> {
+/// `AA`, `AKs`, `AKo`처럼 핸드 클래스 하나를 뜻하는 표기만 읽는다.
+pub(crate) fn parse_hand_class(text: &str) -> Option<HandClass> {
+    let pattern = parse_class(text).ok()?;
+    let suited = match pattern.suited {
+        Some(suited) => suited,
+        None if pattern.is_pair() => false,
+        None => return None,
+    };
+    Some(HandClass::from_ranks(pattern.high, pattern.low, suited))
+}
+
+fn parse_class(text: &str) -> Result<ClassPattern, ExpandError<'_>> {
     if text.is_empty() {
         return Err((text, RangeErrorKind::EmptyItem));
     }
@@ -177,23 +189,23 @@ fn parse_class(text: &str) -> Result<HandClass, ExpandError<'_>> {
     if a == b && suited.is_some() {
         return Err((text, RangeErrorKind::SuitednessOnPair(text.into())));
     }
-    Ok(HandClass {
+    Ok(ClassPattern {
         high: a.max(b),
         low: a.min(b),
         suited,
     })
 }
 
-impl HandClass {
+impl ClassPattern {
     fn is_pair(self) -> bool {
         self.high == self.low
     }
 
     /// 두 끝을 포함한 범위. 둘 다 페어이거나, 높은 카드와 수티드 여부가 같아야 한다.
-    fn through(self, other: HandClass) -> Option<Vec<HandClass>> {
+    fn through(self, other: ClassPattern) -> Option<Vec<ClassPattern>> {
         let between = |a: usize, b: usize| a.min(b)..=a.max(b);
         if self.is_pair() && other.is_pair() {
-            let pair = |rank| HandClass {
+            let pair = |rank| ClassPattern {
                 high: rank,
                 low: rank,
                 ..self
@@ -206,19 +218,19 @@ impl HandClass {
             && self.suited == other.suited;
         same_shape.then(|| {
             between(self.low, other.low)
-                .map(|low| HandClass { low, ..self })
+                .map(|low| ClassPattern { low, ..self })
                 .collect()
         })
     }
 
     /// 페어는 `AA`까지, 나머지는 낮은 카드를 높은 카드 바로 아래까지 올린다.
-    fn plus(self) -> Vec<HandClass> {
+    fn plus(self) -> Vec<ClassPattern> {
         let top = if self.is_pair() {
             RANKS.len() - 1
         } else {
             self.high - 1
         };
-        let end = HandClass {
+        let end = ClassPattern {
             high: if self.is_pair() { top } else { self.high },
             low: top,
             ..self
@@ -227,18 +239,7 @@ impl HandClass {
     }
 
     fn combos(self) -> impl Iterator<Item = Combo> {
-        let card = |rank: usize, suit: usize| Card::from_index(rank * SUITS.len() + suit);
-        (0..SUITS.len())
-            .flat_map(move |a| (0..SUITS.len()).map(move |b| (a, b)))
-            .filter(move |&(a, b)| {
-                // 페어는 두 수트의 순서를 바꿔도 같은 콤보다.
-                if self.is_pair() {
-                    a < b
-                } else {
-                    self.suited.is_none_or(|suited| (a == b) == suited)
-                }
-            })
-            .filter_map(move |(a, b)| Combo::new(card(self.high, a)?, card(self.low, b)?))
+        combos_of(self.high, self.low, self.suited)
     }
 }
 

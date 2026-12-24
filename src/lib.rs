@@ -2,12 +2,14 @@
 //!
 //! 개발 계획은 `docs/plan.md`를 참고한다.
 
+mod all_in;
 mod board;
 mod card;
 mod combo;
 mod dcfr;
 mod evaluator;
 mod exploitability;
+mod hand_class;
 mod memory;
 mod range;
 mod solution;
@@ -16,9 +18,11 @@ mod symmetry;
 mod tree;
 mod values;
 
+pub use all_in::{AllInMatchup, all_in_matchup, compute_all_in_table};
 pub use card::{Card, CardSet, ParseCardError, parse_cards};
 pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
+pub use hand_class::{HandClass, ParseHandClassError};
 pub use range::{ParseRangeError, Range, RangeErrorKind};
 pub use solution::{
     ComboStrategy, FirstChoice, NodeStrategy, PathError, Progress, Solution, TreeEstimate,
