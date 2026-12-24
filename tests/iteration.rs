@@ -6,11 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gto_solver::{
-    Card, ClassPairValue, ClassValues, Combo, FlopEntry, FlopList, FlopResult, FlopStoreError,
-    FlopValueError, FlopValueTable, FlopValues, HandClass, IterationConfig, IterationError,
-    IterationEvent, IterationReport, Player, PreflopActions, PreflopGame, PreflopStrategy, Range,
-    RepresentativeFlop, SpotConfig, all_in_matchup, average_ev_change, iterate, iteration_work,
-    parse_cards, representative_flops, solve, solve_flop,
+    Card, ClassPairValue, ClassValues, Combo, FlopBatch, FlopEntry, FlopList, FlopResult,
+    FlopStoreError, FlopValueError, FlopValueTable, FlopValues, HandClass, IterationConfig,
+    IterationError, IterationEvent, IterationReport, Player, PreflopActions, PreflopGame,
+    PreflopStrategy, Range, RepresentativeFlop, SpotConfig, all_in_matchup, average_ev_change,
+    iterate, iteration_work, parse_cards, representative_flops, solve, solve_flop,
 };
 
 const CLASSES: usize = HandClass::COUNT;
@@ -41,12 +41,13 @@ fn flops(list: &[(&str, f64)]) -> Vec<RepresentativeFlop> {
         .collect()
 }
 
-/// 플랍 상황 넷 × 플랍 둘로 한 바퀴에 8번, 확인에 12번 푼다.
+/// 플랍 상황 넷 × 플랍 둘로 한 바퀴에 8번, 확인에 12번 푼다. 거친 바퀴는 없다.
 fn config() -> IterationConfig {
     IterationConfig {
         starting_stack: 25.0,
         flops: flops(&[("Ks7d2c", 0.6), ("9h9d4c", 0.4)]),
         check_flops: flops(&[("AsTd3c", 0.5), ("8h7h5c", 0.3), ("QdQc6s", 0.2)]),
+        rough_rounds: 0,
         ..IterationConfig::default()
     }
 }
@@ -127,6 +128,7 @@ fn run(
 /// 걸린 시간을 빼고 비트까지 같은지 본다.
 #[track_caller]
 fn assert_same(a: &IterationReport, b: &IterationReport) {
+    assert_eq!(a.rough_rounds, b.rough_rounds);
     assert_eq!(a.rounds, b.rounds);
     assert_eq!(a.converged, b.converged);
     assert_eq!(a.solution.iterations, b.solution.iterations);
@@ -325,6 +327,85 @@ fn files_in(folder: &Path) -> usize {
 }
 
 #[test]
+fn rough_rounds_come_first_with_looser_targets() {
+    let config = IterationConfig {
+        rough_rounds: 2,
+        rough_factor: 8.0,
+        max_rounds: 3,
+        ..config()
+    };
+    let folder = Folder::new("rough");
+    let mut targets = Vec::new();
+    let mut batches = Vec::new();
+    let report = iterate(
+        &config,
+        &folder.0,
+        |spot| {
+            targets.push((spot.starting_pot, spot.target_exploitability));
+            Ok(fake(spot))
+        },
+        |event| {
+            if let IterationEvent::RoundDone(round) = event {
+                batches.push(round.batch);
+            }
+        },
+    )
+    .unwrap();
+    let done = report.rounds.len();
+    let expected = (1..=2)
+        .map(FlopBatch::Rough)
+        .chain((1..=done as u32).map(FlopBatch::Round));
+    assert!(batches.into_iter().eq(expected));
+    assert_eq!(report.rough_rounds.len(), 2);
+    // 확인은 정밀하게 푼다.
+    let precise = |pot: f64| (0.01 / pot).min(0.005);
+    let (rough, rest) = targets.split_at(2 * 8);
+    assert!(
+        rough
+            .iter()
+            .all(|&(pot, target)| target == 8.0 * precise(pot))
+    );
+    assert!(rest.iter().all(|&(pot, target)| target == precise(pot)));
+    assert_eq!(rest.len(), done * 8 + 12);
+
+    // 이어서 해도 같다.
+    let (again, solved) = run(&config, &folder.0, 0);
+    assert_eq!(solved, 0);
+    assert_same(&again.unwrap(), &report);
+
+    // 가치표는 거친 바퀴까지 고르게 평균하므로, 정밀한 바퀴만 네 번 돈 것과 똑같이 진행한다.
+    let precise_only = IterationConfig {
+        rough_rounds: 0,
+        max_rounds: 2 + done as u32,
+        max_ev_change: 0.0,
+        check_flops: Vec::new(),
+        ..config.clone()
+    };
+    let other = Folder::new("precise");
+    let same = run(&precise_only, &other.0, usize::MAX).0.unwrap();
+    assert!(same.flop_values == report.flop_values);
+}
+
+/// 거친 바퀴에서는 멈추지 않고, 정밀한 바퀴는 적어도 두 번 돈다.
+#[test]
+fn rough_rounds_do_not_settle_the_iteration() {
+    let folder = Folder::new("loose");
+    let config = IterationConfig {
+        rough_rounds: 3,
+        max_ev_change: 1000.0,
+        ..config()
+    };
+    let report = run(&config, &folder.0, usize::MAX).0.unwrap();
+    assert!(report.converged);
+    assert_eq!((report.rough_rounds.len(), report.rounds.len()), (3, 2));
+    let once = IterationConfig {
+        max_rounds: 1,
+        ..config
+    };
+    assert!(!run(&once, &folder.0, usize::MAX).0.unwrap().converged);
+}
+
+#[test]
 fn events_count_down_the_remaining_work() {
     let folder = Folder::new("events");
     let config = IterationConfig {
@@ -357,7 +438,7 @@ fn events_count_down_the_remaining_work() {
                 left = now;
             }
             IterationEvent::RoundDone(round) => {
-                assert_eq!(round.round, 1);
+                assert_eq!(round.batch, FlopBatch::Round(1));
                 rounds += 1;
             }
         },
@@ -560,6 +641,10 @@ fn wrong_settings_are_refused() {
             IterationError::InvalidFlopTarget(_)
         ));
     }
+    assert!(matches!(
+        refused(|c| c.rough_factor = 0.5),
+        IterationError::InvalidRoughFactor(_)
+    ));
     assert!(matches!(
         refused(|c| c.max_ev_change = -1.0),
         IterationError::InvalidMaxEvChange(_)

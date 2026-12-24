@@ -112,7 +112,15 @@ fn the_iteration_can_be_sized_without_solving() {
     assert_eq!(flops[0]["target_exploitability"], 0.005);
     let number = |value: &Value| value.as_f64().unwrap();
     assert!(number(&flops[0]["round_gib"]) < number(&flops[0]["check_gib"]));
-    let expected = 5.0 * number(&json["round_seconds"]) + number(&json["check_seconds"]);
+    assert_eq!(json["rough_rounds"], 4);
+    assert!(number(&json["rough_round_seconds"]) < number(&json["round_seconds"]));
+    let longest = |json: &Value| {
+        let rounds = |count: &str, seconds: &str| number(&json[count]) * number(&json[seconds]);
+        rounds("rough_rounds", "rough_round_seconds")
+            + rounds("max_rounds", "round_seconds")
+            + number(&json["check_seconds"])
+    };
+    let expected = longest(&json);
     assert!((number(&json["max_seconds"]) - expected).abs() < 1e-6 * expected);
 
     let output = preflop(&["10", "--estimate", "--flop-target", "0.0015"]);
@@ -122,7 +130,7 @@ fn the_iteration_can_be_sized_without_solving() {
     let output = preflop(&["10", "--estimate", "--max-rounds", "10"]);
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["max_rounds"], 10);
-    let expected = 10.0 * number(&json["round_seconds"]) + number(&json["check_seconds"]);
+    let expected = longest(&json);
     assert!((number(&json["max_seconds"]) - expected).abs() < 1e-6 * expected);
 }
 
