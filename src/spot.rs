@@ -5,6 +5,7 @@ use std::fmt;
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::range::Range;
+use crate::symmetry::Runouts;
 use crate::tree::{BetSize, BetTree, Layout};
 use crate::values::zeros;
 
@@ -224,6 +225,12 @@ impl Spot {
             range.iter().map(|&(combo, _)| combo).collect()
         };
         Layout::new(&combos(&self.oop_range), &combos(&self.ip_range))
+    }
+
+    /// 루트에서 앞으로 깔릴 카드의 구성. 수트만 다른 카드는 묶는다.
+    pub(crate) fn runouts(&self, layout: &Layout) -> Runouts {
+        let ranges = [self.oop_range.as_slice(), self.ip_range.as_slice()];
+        Runouts::new(self.board, layout.union(), ranges)
     }
 
     /// 루트에서의 도달 확률. `layout`의 칸마다 값 하나이며, 레인지에 든 콤보는 그 가중치,

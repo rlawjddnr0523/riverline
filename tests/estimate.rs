@@ -32,16 +32,37 @@ fn nodes_are_counted_over_every_dealt_card() {
     assert_eq!((river.decision_nodes, river.nodes), (4, 9));
 
     // 턴: 벳 4개 지점과 폴드 2개. 리버로 가는 3갈래마다 48장, 리버는 체크-체크뿐이다.
-    let turn = estimate(&spot("QhQd8s5c", &[], &[0.5], &[])).unwrap();
+    // 턴과 플랍 보드는 수트를 바꾸면 달라지는 것을 써서 묶이는 카드가 없게 한다.
+    let turn = estimate(&spot("QhJd8s5c", &[], &[0.5], &[])).unwrap();
     let decisions = 4 + 3 * 48 * 2;
     assert_eq!(turn.decision_nodes, decisions);
     assert_eq!(turn.nodes, decisions + (2 + 3 * 48) + 3);
 
     // 플랍: 3갈래마다 턴 49장, 턴마다 체크-체크 뒤 리버 48장.
-    let flop = estimate(&spot("QhQd8s", &[0.5], &[], &[])).unwrap();
+    let flop = estimate(&spot("QhJd8s", &[0.5], &[], &[])).unwrap();
     let decisions = 4 + 3 * 49 * (2 + 48 * 2);
     assert_eq!(flop.decision_nodes, decisions);
     assert_eq!(flop.nodes, decisions + (2 + 3 * 49 * 48) + (3 + 3 * 49));
+}
+
+/// AA와 KK는 어느 수트를 바꿔도 그대로라서 플랍이 그대로인 순열만큼 카드가 묶인다.
+#[test]
+fn cards_that_differ_only_by_suit_are_counted_once() {
+    // (플랍, 계산할 턴 카드 수, 계산할 턴·리버 순서쌍 수)
+    for (board, turns, runouts) in [
+        ("KsKd7c", 37, 1_476),
+        ("Ks7s2c", 36, 1_429),
+        ("Ks7s2s", 23, 675),
+    ] {
+        let flop = estimate(&spot(board, &[0.5], &[], &[])).unwrap();
+        let decisions = 4 + 3 * 2 * (turns + runouts);
+        assert_eq!(flop.decision_nodes, decisions, "{board}");
+        assert_eq!(
+            flop.nodes,
+            decisions + (2 + 3 * runouts) + (3 + 3 * turns),
+            "{board}"
+        );
+    }
 }
 
 #[test]

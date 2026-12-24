@@ -3,7 +3,8 @@
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::evaluator::{HandRank, evaluate};
-use crate::values::{add, reach_after_deal, scratch};
+use crate::symmetry::{Deal, Runouts};
+use crate::values::{add_deals, reach_after_deal, scratch};
 
 struct RankedCombo {
     /// 값 배열의 칸 번호.
@@ -17,8 +18,10 @@ struct RankedCombo {
 /// 두 레인지의 합집합 중 보드와 겹치지 않는 콤보. 리버 보드면 핸드 랭크가 약한 순으로 정렬해 둔다.
 pub(crate) struct Board {
     combos: Vec<RankedCombo>,
-    /// 다음 카드가 깔린 보드들. [`unseen`] 순서이고 리버 보드면 비어 있다.
+    /// 다음에 대표 카드가 깔린 보드들. [`Runouts::computed`] 순서이고 리버 보드면 비어 있다.
     runouts: Vec<Board>,
+    /// 다음에 깔릴 수 있는 카드마다 하나씩, [`unseen`] 순서다.
+    deals: Vec<Deal>,
 }
 
 /// `board`에 없는 카드를 카드 인덱스 순으로 낸다.
@@ -30,8 +33,9 @@ pub(crate) fn unseen(board: CardSet) -> impl Iterator<Item = Card> {
 
 impl Board {
     /// `board`는 3장(플랍), 4장(턴) 또는 5장(리버)이다. `union`은 값 배열의 칸 순서로 적은
-    /// 콤보들이다([`Layout::union`](crate::tree::Layout::union)).
-    pub(crate) fn new(board: CardSet, union: &[Combo]) -> Board {
+    /// 콤보들이다([`Layout::union`](crate::tree::Layout::union)). `runouts`는 `board`에서 앞으로
+    /// 깔릴 카드의 구성이다.
+    pub(crate) fn new(board: CardSet, union: &[Combo], runouts: &Runouts) -> Board {
         let is_river = board.len() == 5;
         // 보드 수천 개를 만들기 때문에 남는 용량 없이 한 번에 잡는다.
         let playable = union.iter().filter(|combo| !combo.overlaps(board)).count();
@@ -53,36 +57,45 @@ impl Board {
             });
         combos.extend(ranked);
         combos.sort_by_key(|combo| combo.rank);
-        let runouts = if is_river {
-            Vec::new()
-        } else {
-            unseen(board)
-                .map(|card| {
+        Board {
+            combos,
+            runouts: runouts
+                .computed
+                .iter()
+                .map(|(card, after)| {
                     let mut next = board;
-                    next.insert(card);
-                    Board::new(next, union)
+                    next.insert(*card);
+                    Board::new(next, union, after)
                 })
-                .collect()
-        };
-        Board { combos, runouts }
+                .collect(),
+            deals: runouts.deals.clone(),
+        }
     }
 
-    /// `board_len`장 보드로 [`Board::new`]를 만들 때 차지하는 바이트 수. `union_len`은 합집합의
-    /// 콤보 수이고, 합집합에는 루트 보드와 겹치는 콤보가 없어야 한다.
-    pub(crate) fn memory_bytes(board_len: usize, union_len: usize) -> u64 {
-        // `boards`는 이 깊이의 보드 수, `boards_per_combo`는 그중 콤보 하나와 겹치지 않는 수다.
-        let (mut bytes, mut boards, mut boards_per_combo) = (0, 1, 1);
-        for len in board_len as u64..=5 {
-            let combos = union_len as u64 * boards_per_combo * size_of::<RankedCombo>() as u64;
-            bytes += boards * size_of::<Board>() as u64 + combos;
-            boards *= 52 - len;
-            boards_per_combo *= 50 - len;
-        }
-        bytes
+    /// 같은 인자로 [`Board::new`]를 만들 때 차지하는 바이트 수. 수트를 바꾸는 표는 몇백 KB라 뺀다.
+    pub(crate) fn memory_bytes(board: CardSet, union: &[Combo], runouts: &Runouts) -> u64 {
+        let playable = union.iter().filter(|combo| !combo.overlaps(board)).count();
+        let own = size_of::<Board>()
+            + playable * size_of::<RankedCombo>()
+            + runouts.deals.len() * size_of::<Deal>();
+        let below: u64 = runouts
+            .computed
+            .iter()
+            .map(|(card, after)| {
+                let mut next = board;
+                next.insert(*card);
+                Board::memory_bytes(next, union, after)
+            })
+            .sum();
+        own as u64 + below
     }
 
     pub(crate) fn runouts(&self) -> &[Board] {
         &self.runouts
+    }
+
+    pub(crate) fn deals(&self) -> &[Deal] {
+        &self.deals
     }
 
     /// 더 벳하지 않고 남은 카드를 모두 깔아 쇼다운한다고 할 때의 [`Board::showdown`] 값.
@@ -91,13 +104,12 @@ impl Board {
             return self.showdown(opponent_reach, out);
         }
         let mut reach = scratch(out.len());
-        reach_after_deal(opponent_reach, self.runouts.len(), &mut reach);
-        let mut values = scratch(out.len());
-        out.fill(0.0);
-        for runout in &self.runouts {
-            runout.showdown_over_runouts(&reach, &mut values);
-            add(out, &values);
+        reach_after_deal(opponent_reach, self.deals.len(), &mut reach);
+        let mut values = scratch(self.runouts.len() * out.len());
+        for (runout, values) in self.runouts.iter().zip(values.chunks_exact_mut(out.len())) {
+            runout.showdown_over_runouts(&reach, values);
         }
+        add_deals(&values, &self.deals, out);
     }
 
     /// 콤보마다, 겹치는 카드가 없는 상대 콤보의 도달 확률 합을 구한다.

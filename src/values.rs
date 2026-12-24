@@ -8,6 +8,8 @@ use std::ops::{Deref, DerefMut};
 
 use rayon::prelude::*;
 
+use crate::symmetry::Deal;
+
 thread_local! {
     /// 다 쓴 [`Scratch`]의 배열. 순회는 재귀라서 마지막에 반납한 것을 먼저 다시 꺼내면
     /// 배열마다 같은 깊이에서 쓰여, 필요한 크기로 한 번 자란 뒤에는 새로 잡지 않는다.
@@ -101,22 +103,39 @@ pub(crate) fn reach_after_deal(opponent_reach: &[f64], card_count: usize, out: &
     }
 }
 
-/// 카드마다의 값을 병렬로 구해 `out`에 합한다. 더하는 순서는 카드 순서로 고정해서, 스레드
-/// 수나 실행 순서가 달라도 결과가 비트 단위로 같다.
+/// 대표 카드의 값을 병렬로 구한 뒤, 깔릴 수 있는 카드 전부의 값을 `out`에 합한다. 더하는 순서는
+/// 카드 순서로 고정해서, 스레드 수나 실행 순서가 달라도 결과가 비트 단위로 같다.
 ///
-/// `value`는 받은 배열의 모든 칸을 써야 한다. 들어 있는 값은 정해져 있지 않다.
+/// `computed`는 대표 카드 순서다. `value`는 받은 배열의 모든 칸을 써야 한다. 들어 있는 값은
+/// 정해져 있지 않다.
 pub(crate) fn sum_in_parallel<T: Send>(
-    cards: impl IndexedParallelIterator<Item = T>,
+    computed: impl IndexedParallelIterator<Item = T>,
     value: impl Fn(T, &mut [f64]) + Sync,
+    deals: &[Deal],
     out: &mut [f64],
 ) {
     let len = out.len();
-    let mut per_card = scratch(cards.len() * len);
-    cards
-        .zip(per_card.par_chunks_exact_mut(len))
+    let mut per_computed = scratch(computed.len() * len);
+    computed
+        .zip(per_computed.par_chunks_exact_mut(len))
         .for_each(|(card, values)| value(card, values));
+    add_deals(&per_computed, deals, out);
+}
+
+/// 깔릴 수 있는 카드 전부의 값을 `out`에 합한다. `per_computed`는 대표 카드마다의 값을 순서대로
+/// 이어 붙인 것이다. 대표가 아닌 카드의 값은 대표의 값을 콤보 칸을 바꿔 끼워 얻는다.
+pub(crate) fn add_deals(per_computed: &[f64], deals: &[Deal], out: &mut [f64]) {
+    let len = out.len();
     out.fill(0.0);
-    for values in per_card.chunks_exact(len) {
-        add(out, values);
+    for deal in deals {
+        let values = &per_computed[deal.computed * len..][..len];
+        match &deal.mirror {
+            None => add(out, values),
+            Some(mirror) => {
+                for (out, &from) in out.iter_mut().zip(&mirror.slots) {
+                    *out += values[from];
+                }
+            }
+        }
     }
 }

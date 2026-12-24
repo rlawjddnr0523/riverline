@@ -12,6 +12,7 @@ use crate::dcfr::{self, Discount, Pass};
 use crate::exploitability::{Play, exploitability, node_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
+use crate::symmetry::Suits;
 use crate::tree::{Action, Decision, Layout, Node, TreeSize, game_tree};
 use crate::values::{dot, product, zeros};
 
@@ -75,7 +76,8 @@ pub fn solve_observed(
     let started = Instant::now();
     let spot = Spot::new(config)?;
     let layout = spot.layout();
-    let board = Board::new(spot.board, layout.union());
+    let runouts = spot.runouts(&layout);
+    let board = Board::new(spot.board, layout.union(), &runouts);
     let oop = spot.initial_reach(&layout, Player::Oop);
     let ip = spot.initial_reach(&layout, Player::Ip);
     let mut root: Node = game_tree(
@@ -83,6 +85,7 @@ pub fn solve_observed(
         spot.stack,
         spot.board,
         spot.previous_aggressor,
+        &runouts,
     );
 
     let pool = thread_pool(spot.threads);
@@ -228,14 +231,16 @@ pub struct TreeEstimate {
 /// 담을 수 없는 스팟에도 쓸 수 있다. 설정이 잘못됐으면 [`solve`]와 같은 오류를 낸다.
 pub fn estimate(config: &SpotConfig) -> Result<TreeEstimate, SpotError> {
     let spot = Spot::new(config)?;
+    let layout = spot.layout();
+    let runouts = spot.runouts(&layout);
     let size: TreeSize = game_tree(
         &spot.bet_tree,
         spot.stack,
         spot.board,
         spot.previous_aggressor,
+        &runouts,
     );
-    let layout = spot.layout();
-    let boards = Board::memory_bytes(spot.board.len(), layout.union().len());
+    let boards = Board::memory_bytes(spot.board, layout.union(), &runouts);
     Ok(TreeEstimate {
         nodes: size.nodes,
         decision_nodes: size.decision_nodes,
@@ -379,22 +384,17 @@ impl Solution {
             step += 1;
             match at.node {
                 Node::Chance(children) => {
-                    let (card, index) = found
+                    let card = found
                         .strip_prefix(street_after(at.cards))
                         .and_then(|card| card.strip_prefix(':'))
                         .and_then(|card| card.parse::<Card>().ok())
-                        .and_then(|card| {
-                            let index = unseen(at.cards).position(|c| c == card)?;
-                            Some((card, index))
-                        })
+                        .filter(|&card| !at.cards.contains(card))
                         .ok_or_else(|| PathError::ExpectedCard {
                             step,
                             street: street_after(at.cards),
                             found: found.to_string(),
                         })?;
-                    at.node = &children[index];
-                    at.board = &at.board.runouts()[index];
-                    at.cards.insert(card);
+                    at.deal(card, children);
                 }
                 _ => {
                     let actions = at.node.actions();
@@ -441,23 +441,28 @@ impl Solution {
             node: &self.root,
             board: &self.board,
             cards: self.spot.board,
+            suits: Suits::UNCHANGED,
+            slots: (0..self.layout.union().len()).collect(),
             oop_reach: self.spot.initial_reach(&self.layout, Player::Oop),
             ip_reach: self.spot.initial_reach(&self.layout, Player::Ip),
         }
     }
 
     /// `at`은 `decision`이 있는 지점이다. 보드와 겹치는 콤보는 결과에서 뺀다.
+    ///
+    /// 값 배열은 모두 트리의 수트로 계산하고, 콤보의 결과를 꺼낼 때만 `at.slots`로 바꾼다.
     fn strategy(&self, decision: &Decision, at: &Location) -> NodeStrategy {
         let player = decision.player;
         let (reach, opponent_reach) = match player {
             Player::Oop => (&at.oop_reach, &at.ip_reach),
             Player::Ip => (&at.ip_reach, &at.oop_reach),
         };
+        let (reach, opponent_reach) = (at.in_tree(reach), at.in_tree(opponent_reach));
         let frequencies = self.average_strategy(decision);
         let width = self.layout.union().len();
 
         let mut compatible = zeros(width);
-        at.board.compatible_reach(opponent_reach, &mut compatible);
+        at.board.compatible_reach(&opponent_reach, &mut compatible);
         let mut values = zeros(width);
         let (node, board) = (at.node, at.board);
         self.pool.install(|| {
@@ -467,24 +472,25 @@ impl Solution {
                 &self.layout,
                 player,
                 Play::Average,
-                opponent_reach,
+                &opponent_reach,
                 &mut values,
             );
         });
         let mut showdown = zeros(width);
         at.board
-            .showdown_over_runouts(opponent_reach, &mut showdown);
+            .showdown_over_runouts(&opponent_reach, &mut showdown);
 
         // 콤보와 상대 콤보의 조합이 이 노드에 올 확률이다.
         let mut pairs = zeros(width);
-        product(reach, &compatible, &mut pairs);
+        product(&reach, &compatible, &mut pairs);
         let combos: Vec<ComboStrategy> = self
             .spot
             .range(player)
             .iter()
             .zip(self.layout.slots(player))
             .filter(|((combo, _), _)| !combo.overlaps(at.cards))
-            .map(|(&(combo, weight), &i)| {
+            .map(|(&(combo, weight), &slot)| {
+                let i = at.slots[slot];
                 // 맞붙을 상대 콤보가 없으면 EV와 에퀴티는 정해지지 않는다.
                 let against = (compatible[i] > 0.0).then_some(compatible[i]);
                 // 노드 가치는 시작 팟의 절반을 낸 것으로 보고 손익을 센다. 여기에 그 절반과
@@ -522,12 +528,45 @@ struct Location<'a> {
     board: &'a Board,
     /// 여기까지 깔린 카드.
     cards: CardSet,
+    /// 트리에는 대표 카드만 있다. 실제로 깔린 카드의 수트를 이 순열로 바꾸면 `node`와 `board`를
+    /// 만든 카드가 된다.
+    suits: Suits,
+    /// 값 배열의 칸마다, 그 콤보의 수트를 `suits`로 바꾼 콤보의 칸.
+    slots: Vec<usize>,
     /// 시작 가중치에 여기까지의 평균 전략 빈도를 곱한 값.
     oop_reach: Vec<f64>,
     ip_reach: Vec<f64>,
 }
 
-impl Location<'_> {
+impl<'a> Location<'a> {
+    /// 콤보의 칸 순서인 배열을 트리의 수트로 옮긴다.
+    fn in_tree(&self, values: &[f64]) -> Vec<f64> {
+        let mut moved = zeros(values.len());
+        for (&value, &slot) in values.iter().zip(&self.slots) {
+            moved[slot] = value;
+        }
+        moved
+    }
+
+    /// 찬스 노드에서 보드에 없는 `card`를 깐다.
+    fn deal(&mut self, card: Card, children: &'a [Node]) {
+        let in_tree = self.suits.card(card);
+        let index = unseen(self.suits.cards(self.cards))
+            .position(|c| c == in_tree)
+            .expect("보드에 없는 카드는 수트를 바꿔도 보드에 없다");
+        let board: &'a Board = self.board;
+        let deal = &board.deals()[index];
+        self.node = &children[deal.computed];
+        self.board = &board.runouts()[deal.computed];
+        if let Some(mirror) = &deal.mirror {
+            self.suits = mirror.suits.after(self.suits);
+            for slot in &mut self.slots {
+                *slot = mirror.slots[*slot];
+            }
+        }
+        self.cards.insert(card);
+    }
+
     /// 결정 노드의 `index`번째 행동을 따라간다.
     fn act(&mut self, index: usize, layout: &Layout) {
         let node = self.node;
@@ -546,8 +585,9 @@ impl Location<'_> {
             width,
             &mut frequencies,
         );
-        for (reach, frequency) in reach.iter_mut().zip(&frequencies[index * width..][..width]) {
-            *reach *= frequency;
+        let row = &frequencies[index * width..][..width];
+        for (reach, &slot) in reach.iter_mut().zip(&self.slots) {
+            *reach *= row[slot];
         }
         self.node = &decision.children[index];
     }

@@ -6,6 +6,7 @@ use crate::board::Board;
 use crate::card::CardSet;
 use crate::combo::Combo;
 use crate::spot::Player;
+use crate::symmetry::Runouts;
 
 /// 벳 크기 하나.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -83,7 +84,7 @@ impl fmt::Display for Action {
 /// 게임 트리의 한 지점.
 pub(crate) enum Node {
     Decision(Decision),
-    /// 다음 카드가 깔리는 지점. 자식은 [`unseen`] 순서로 카드마다 하나다.
+    /// 다음 카드가 깔리는 지점. 자식은 대표 카드마다 하나이고 [`Board::runouts`]와 같은 순서다.
     Chance(Vec<Node>),
     Terminal(Terminal),
 }
@@ -253,8 +254,8 @@ impl ActionTable {
 /// [`TreeSize`]가 같은 규칙을 쓴다.
 pub(crate) trait TreeNode: Sized {
     fn decision(player: Player, invested: f64, branches: Vec<(Action, Self)>) -> Self;
-    /// 카드 `count`장 중 하나가 깔리는 지점. `child`는 카드 하나 뒤의 트리를 만든다.
-    fn chance(count: usize, child: impl Fn() -> Self) -> Self;
+    /// `runouts`의 카드 중 하나가 깔리는 지점. `child`는 대표 카드 하나 뒤의 트리를 만든다.
+    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> Self) -> Self;
     fn terminal(terminal: Terminal) -> Self;
 }
 
@@ -271,8 +272,14 @@ impl TreeNode for Node {
         })
     }
 
-    fn chance(count: usize, child: impl Fn() -> Node) -> Node {
-        Node::Chance((0..count).map(|_| child()).collect())
+    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> Node) -> Node {
+        Node::Chance(
+            runouts
+                .computed
+                .iter()
+                .map(|(_, after)| child(after))
+                .collect(),
+        )
     }
 
     fn terminal(terminal: Terminal) -> Node {
@@ -280,8 +287,8 @@ impl TreeNode for Node {
     }
 }
 
-/// 트리를 만들지 않고 센 크기. 깔리는 카드가 달라도 베팅 트리의 모양은 같아서, 찬스 노드의
-/// 자식 하나만 세고 카드 수를 곱한다.
+/// 트리를 만들지 않고 센 크기. 깔리는 카드가 달라도 베팅 트리의 모양은 같아서, 뒤에 깔리는
+/// 카드의 구성이 같은 자식은 하나만 세고 그 수를 곱한다.
 #[derive(Default)]
 pub(crate) struct TreeSize {
     pub(crate) nodes: u64,
@@ -331,12 +338,21 @@ impl TreeNode for TreeSize {
         size
     }
 
-    fn chance(count: usize, child: impl Fn() -> TreeSize) -> TreeSize {
+    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> TreeSize) -> TreeSize {
+        let mut shapes: Vec<(&Runouts, u64)> = Vec::new();
+        for (_, after) in &runouts.computed {
+            match shapes.iter_mut().find(|(shape, _)| shape.same_shape(after)) {
+                Some((_, count)) => *count += 1,
+                None => shapes.push((after, 1)),
+            }
+        }
         let mut size = TreeSize {
             nodes: 1,
             ..TreeSize::default()
         };
-        size.add(&child(), count as u64);
+        for (after, count) in shapes {
+            size.add(&child(after), count);
+        }
         size
     }
 
@@ -350,12 +366,14 @@ impl TreeNode for TreeSize {
 
 /// 게임 트리를 만든다. 보드가 3장이면 플랍부터, 4장이면 턴부터, 5장이면 리버만 만든다.
 /// 칩은 모두 시작 팟 대비 비율이며 `stack`은 유효 스택이다. `previous_aggressor`는 첫 스트리트
-/// 바로 앞에서 마지막으로 벳·레이즈한 플레이어다.
+/// 바로 앞에서 마지막으로 벳·레이즈한 플레이어다. `runouts`는 `board`에서 앞으로 깔릴 카드의
+/// 구성이다.
 pub(crate) fn game_tree<T: TreeNode>(
     tree: &BetTree,
     stack: f64,
     board: CardSet,
     previous_aggressor: Option<Player>,
+    runouts: &Runouts,
 ) -> T {
     let betting = Betting {
         tree,
@@ -363,6 +381,7 @@ pub(crate) fn game_tree<T: TreeNode>(
         pot: 1.0,
         stack,
         oop_may_bet_first: may_bet_first(tree, previous_aggressor),
+        runouts,
     };
     betting.open(Player::Oop)
 }
@@ -381,6 +400,8 @@ struct Betting<'a> {
     /// 남은 유효 스택.
     stack: f64,
     oop_may_bet_first: bool,
+    /// 이 스트리트 뒤에 깔릴 카드의 구성.
+    runouts: &'a Runouts,
 }
 
 /// 벳을 받은 차례의 상황. `own`과 `theirs`는 이 스트리트에서 각자 건 칩이다.
@@ -436,14 +457,15 @@ impl Betting<'_> {
         if self.board_len == 5 {
             return showdown(pot);
         }
-        let next = Betting {
-            tree: self.tree,
-            board_len: self.board_len + 1,
-            pot,
-            stack: self.stack - matched,
-            oop_may_bet_first: may_bet_first(self.tree, aggressor),
-        };
-        T::chance(52 - self.board_len, || {
+        T::chance(self.runouts, |runouts| {
+            let next = Betting {
+                tree: self.tree,
+                board_len: self.board_len + 1,
+                pot,
+                stack: self.stack - matched,
+                oop_may_bet_first: may_bet_first(self.tree, aggressor),
+                runouts,
+            };
             if next.stack > 0.0 {
                 next.open(Player::Oop)
             } else {

@@ -118,13 +118,14 @@ pub(crate) fn update(
         }
         Node::Chance(children) => {
             let mut reach = scratch(out.len());
-            reach_after_deal(opponent_reach, children.len(), &mut reach);
+            reach_after_deal(opponent_reach, board.deals().len(), &mut reach);
             // 카드마다의 서브트리는 서로 겹치지 않아 동시에 갱신할 수 있다.
             sum_in_parallel(
                 children.par_iter_mut().zip(board.runouts()),
                 |(child, runout), values| {
                     update(child, runout, pass, hero_reach, &reach, values);
                 },
+                board.deals(),
                 out,
             );
         }

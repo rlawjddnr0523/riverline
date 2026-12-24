@@ -12,6 +12,7 @@ mod memory;
 mod range;
 mod solution;
 mod spot;
+mod symmetry;
 mod tree;
 mod values;
 
