@@ -289,6 +289,82 @@ fn unknown_node_path_fails_with_the_available_actions() {
     assert!(output.stdout.is_empty());
 }
 
+/// 풀기 전에 끝났어야 하는 실행. 진행 상황("반복")이 한 줄도 없고 `expected`를 모두 안내한다.
+fn assert_rejected_before_solving(output: &Output, name: &str, expected: &[&str]) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+    for word in expected {
+        assert!(stderr.contains(word), "{name}: {stderr}");
+    }
+    assert!(!stderr.contains("반복 "), "{name}: {stderr}");
+    assert!(output.stdout.is_empty(), "{name}");
+}
+
+#[test]
+fn bad_node_path_fails_before_solving() {
+    let mut config = spot_json();
+    config["board"] = json!("Ks7d2c5h");
+    config["previous_aggressor"] = json!("ip");
+    config["bet_tree"] = json!({});
+    // (액션 경로, 오류 메시지에 있어야 하는 말)
+    let cases = [
+        ("check/bet33", "check, bet50, bet100"),
+        ("check/check/Kh", "river:<카드>"),
+        ("check/check/river:Ks", "river:<카드>"),
+        ("check/check", "river 카드가 깔리는 지점"),
+        ("check/bet50/fold", "핸드가 끝나"),
+        ("check/bet100/allin/call/river:2h", "핸드가 끝나"),
+    ];
+    for (path, expected) in cases {
+        let output = run_with(&["--node", path], "bad_node_early", &config.to_string());
+        assert_rejected_before_solving(&output, path, &[expected]);
+    }
+}
+
+#[test]
+fn node_option_follows_a_path_through_a_dealt_card() {
+    let mut config = spot_json();
+    config["board"] = json!("QhQd8s5c");
+    config["bet_tree"] = json!({ "turn": [0.5], "river": [1.0], "raise_cap": 0 });
+    config["max_iterations"] = json!(10);
+    let output = run_with(
+        &["--node", "check/check/river:2h"],
+        "node_after_card",
+        &config.to_string(),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn target_exploitability_written_as_a_percentage_is_rejected() {
+    for (name, target) in [("target_percent", 0.5), ("target_limit", 0.05)] {
+        let mut config = spot_json();
+        config["target_exploitability"] = json!(target);
+        let output = run(name, &config.to_string());
+        assert_rejected_before_solving(&output, name, &["target_exploitability", "0.005"]);
+    }
+}
+
+#[test]
+fn bet_size_written_as_a_percentage_is_rejected() {
+    for street in ["flop", "turn", "river"] {
+        let mut config = spot_json();
+        config["bet_tree"] = json!({ street: [0.5, 50] });
+        let name = format!("bet_percent_{street}");
+        let output = run(&name, &config.to_string());
+        assert_rejected_before_solving(&output, &name, &[street, "50", "0.33"]);
+    }
+    // 팟의 10배까지는 오버벳으로 받는다.
+    let mut config = spot_json();
+    config["bet_tree"] = json!({ "river": [10], "raise_cap": 0 });
+    config["max_iterations"] = json!(10);
+    assert!(run("bet_limit", &config.to_string()).status.success());
+}
+
 fn push_fold(stack: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gto-solver"))
         .args(["--push-fold", stack])

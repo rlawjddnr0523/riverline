@@ -213,7 +213,7 @@ fn weighted_frequencies(frequencies: &[f64], weights: &[f64]) -> Vec<f32> {
 }
 
 /// `board` 다음에 카드가 깔리는 스트리트의 이름.
-fn street_after(board: CardSet) -> &'static str {
+pub(crate) fn street_after(board: CardSet) -> &'static str {
     if board.len() == 3 { "turn" } else { "river" }
 }
 

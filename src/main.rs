@@ -12,8 +12,8 @@ use std::process::ExitCode;
 
 use gto_solver::{
     Action, BetSize, BetTree, HandClass, NodeStrategy, Player, PushFoldConfig, PushFoldSolution,
-    PushFoldValues, Solution, SpotConfig, TreeEstimate, estimate, parse_cards, solve_observed,
-    solve_push_fold,
+    PushFoldValues, Solution, SpotConfig, TreeEstimate, check_node_path, estimate, parse_cards,
+    solve_observed, solve_push_fold,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,10 @@ fn run(path: &Path, output: Output) -> Result<(), Box<dyn Error>> {
     let spot = config.into_spot()?;
     let tree = estimate(&spot)?;
     report_estimate(&tree);
+    // 오타 하나 때문에 다 푼 결과를 버리지 않도록 경로를 먼저 확인한다.
+    if let Output::Node(node) = output {
+        check_node_path(&spot, node)??;
+    }
     if let Output::Estimate = output {
         return print_json(&EstimateJson::from(tree));
     }
@@ -186,7 +190,7 @@ enum AllInJson {
 impl ConfigJson {
     fn into_spot(self) -> Result<SpotConfig, String> {
         let defaults = SpotConfig::default();
-        Ok(SpotConfig {
+        let spot = SpotConfig {
             board: parse_cards(&self.board).map_err(|e| format!("board: {e}"))?,
             oop_range: self
                 .oop_range
@@ -208,8 +212,45 @@ impl ConfigJson {
                 .unwrap_or(defaults.target_exploitability),
             max_iterations: self.max_iterations.unwrap_or(defaults.max_iterations),
             threads: self.threads.unwrap_or(defaults.threads),
-        })
+        };
+        reject_percentages(&spot)?;
+        Ok(spot)
     }
+}
+
+/// 이 값 이상의 `target_exploitability`는 %로 잘못 적은 것으로 본다.
+const TARGET_EXPLOITABILITY_LIMIT: f64 = 0.05;
+
+/// 이 값을 넘는 벳 크기는 %로 잘못 적은 것으로 본다.
+const BET_SIZE_LIMIT: f64 = 10.0;
+
+/// 비율로 적어야 할 값을 %로 적은 실수를 잡는다. 라이브러리는 이런 값도 받으므로 CLI에서만 막는다.
+fn reject_percentages(spot: &SpotConfig) -> Result<(), String> {
+    let target = spot.target_exploitability;
+    if target >= TARGET_EXPLOITABILITY_LIMIT {
+        return Err(format!(
+            "target_exploitability가 너무 큽니다: {target}. 시작 팟 대비 비율이라 \
+             {TARGET_EXPLOITABILITY_LIMIT}(5%)보다 작아야 합니다. 0.5%는 0.005로 적습니다"
+        ));
+    }
+    let tree = &spot.bet_tree;
+    for (street, sizes) in [
+        ("flop", &tree.flop),
+        ("turn", &tree.turn),
+        ("river", &tree.river),
+    ] {
+        for &size in sizes {
+            if let BetSize::Pot(fraction) = size
+                && fraction > BET_SIZE_LIMIT
+            {
+                return Err(format!(
+                    "bet_tree.{street}의 벳 크기가 너무 큽니다: {fraction}. 팟 대비 비율이라 \
+                     {BET_SIZE_LIMIT}(팟의 1000%) 이하여야 합니다. 33%는 0.33으로 적습니다"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl BetTreeJson {
