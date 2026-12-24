@@ -1,11 +1,12 @@
 //! DCFR(Discounted CFR) 반복.
 
-use rayon::prelude::*;
+use std::slice::ChunksExact;
 
-use crate::board::Board;
+use crate::board::{Board, Rows};
 use crate::spot::Player;
-use crate::tree::{Decision, Layout, Node};
-use crate::values::{add, add_product, product, reach_after_deal, scratch, sum_in_parallel};
+use crate::tables::{self, Update, frequencies};
+use crate::tree::{Decision, Node, Street};
+use crate::values::{add, add_product, product, scratch};
 
 const ALPHA: f64 = 1.5;
 const BETA: f64 = 0.0;
@@ -46,129 +47,193 @@ impl Discount {
 
 /// 한 번의 순회 동안 바뀌지 않는 값.
 #[derive(Clone, Copy)]
-pub(crate) struct Pass<'a> {
-    pub(crate) layout: &'a Layout,
+pub(crate) struct Pass {
     /// 누적값을 갱신하는 플레이어.
     pub(crate) hero: Player,
     pub(crate) discount: Discount,
 }
 
-/// 노드 아래를 한 번 순회하며 `hero`의 누적값을 갱신하고, `hero`의 콤보별 가치를 `out`에 쓴다.
+/// `street`와 그 뒤 스트리트들을 한 번 순회하며 `pass.hero`의 누적값을 갱신하고, `pass.hero`의
+/// 콤보별 가치를 `out`에 쓴다. `tables`는 `board`에서의 누적값이다.
 ///
 /// 가치는 상대의 도달 확률로만 가중한 counterfactual value다. `out`에 들어 있던 값은 읽지 않고
-/// 모든 칸을 덮어쓴다.
+/// 모든 칸을 덮어쓴다. 도달 확률과 `out`은 칸 순서다.
 pub(crate) fn update(
-    node: &mut Node,
+    street: &Street,
     board: &Board,
     pass: Pass,
+    tables: &mut [f32],
     hero_reach: &[f64],
     opponent_reach: &[f64],
     out: &mut [f64],
 ) {
-    let Pass {
-        layout,
+    let hero = pass.hero;
+    let Update {
+        regrets,
+        strategy_sums,
+        opponent_regrets,
+        below,
+    } = Update::new(street, board, hero, tables);
+    let routes = &street.routes;
+    let discount = pass.discount;
+    if board.is_river() {
+        let width = board.width(hero);
+        if width == 0 {
+            return out.fill(0.0);
+        }
+        let ends = routes.river_values(board, hero, opponent_regrets, opponent_reach);
+        let reach = board.to_board_order(hero, hero_reach);
+        let mut values = scratch(width);
+        let mut climb = Climb {
+            hero,
+            discount,
+            regrets,
+            strategy_sums,
+            ends: ends.chunks_exact(width),
+        };
+        climb.node_values(&street.root, &reach, &mut values);
+        return board.to_slot_order(hero, &values, out);
+    }
+
+    let own_reaches = routes.reaches(hero, regrets, hero_reach);
+    let own_reaches = Rows {
+        values: &own_reaches,
+        width: hero_reach.len(),
+    };
+    let their_reaches = routes.reaches(hero.opponent(), opponent_regrets, opponent_reach);
+    let their_reaches = Rows {
+        values: &their_reaches,
+        width: opponent_reach.len(),
+    };
+    let ends = routes.values_before_river(
+        board,
+        hero,
+        their_reaches,
+        // 카드마다의 누적값은 서로 겹치지 않아 동시에 갱신할 수 있다.
+        tables::runouts(street, board, below),
+        |end, (street, board, tables), opponent_reach, values| {
+            let hero_reach = end.reach(hero, own_reaches);
+            update(
+                street,
+                board,
+                pass,
+                tables,
+                hero_reach,
+                opponent_reach,
+                values,
+            );
+        },
+    );
+    let mut climb = Climb {
         hero,
         discount,
-    } = pass;
-    match node {
-        Node::Decision(decision) if decision.player == hero => {
-            let slots = layout.slots(hero);
-            let width = out.len();
-            let actions = decision.actions.len();
-            let mut strategy = scratch(actions * width);
-            decision
-                .regrets
-                .frequencies(actions, slots, width, &mut strategy);
-            let mut action_values = scratch(actions * width);
-            let mut reach = scratch(width);
-            out.fill(0.0);
-            for ((child, frequencies), values) in decision
-                .children
-                .iter_mut()
-                .zip(strategy.chunks_exact(width))
-                .zip(action_values.chunks_exact_mut(width))
-            {
-                product(hero_reach, frequencies, &mut reach);
-                update(child, board, pass, &reach, opponent_reach, values);
-                add_product(out, frequencies, values);
-            }
-            accumulate(
-                decision,
-                &strategy,
-                &action_values,
-                out,
-                hero_reach,
-                slots,
-                discount,
-            );
-        }
-        Node::Decision(decision) => {
-            let width = out.len();
-            let actions = decision.actions.len();
-            let mut strategy = scratch(actions * width);
-            decision.regrets.frequencies(
-                actions,
-                layout.slots(decision.player),
-                width,
-                &mut strategy,
-            );
-            let mut values = scratch(width);
-            let mut reach = scratch(width);
-            out.fill(0.0);
-            for (child, frequencies) in decision
-                .children
-                .iter_mut()
-                .zip(strategy.chunks_exact(width))
-            {
-                product(opponent_reach, frequencies, &mut reach);
-                update(child, board, pass, hero_reach, &reach, &mut values);
-                add(out, &values);
-            }
-        }
-        Node::Chance(children) => {
-            let mut reach = scratch(out.len());
-            reach_after_deal(opponent_reach, board.deals().len(), &mut reach);
-            // 카드마다의 서브트리는 서로 겹치지 않아 동시에 갱신할 수 있다.
-            sum_in_parallel(
-                children.par_iter_mut().zip(board.runouts()),
-                |(child, runout), values| {
-                    update(child, runout, pass, hero_reach, &reach, values);
-                },
-                board.deals(),
-                out,
-            );
-        }
-        Node::Terminal(terminal) => terminal.values(board, hero, opponent_reach, out),
-    }
+        regrets,
+        strategy_sums,
+        ends: ends.chunks_exact(out.len()),
+    };
+    climb.node_values(&street.root, hero_reach, out);
 }
 
-/// 할인한 누적 regret과 평균 전략에 이번 반복의 값을 더한다. `slots`는 `decision`에서
-/// 행동하는 플레이어의 저장 콤보의 칸 번호다. `strategy`와 `action_values`는 길이가
-/// `node_values`와 같은 배열을 액션 순서로 이어 붙인 것이다.
-fn accumulate(
-    decision: &mut Decision,
-    strategy: &[f64],
-    action_values: &[f64],
-    node_values: &[f64],
-    hero_reach: &[f64],
-    slots: &[usize],
+/// 한 스트리트의 끝 지점들에서 올라오며 누적값을 갱신한다. 배열은 모두 그 보드의 순서다.
+struct Climb<'a> {
+    hero: Player,
     discount: Discount,
-) {
-    let actions = decision.actions.len();
-    let width = node_values.len();
-    let regrets = decision.regrets.rows_mut(actions, slots.len());
-    for (row, values) in regrets.zip(action_values.chunks_exact(width)) {
-        for (regret, &slot) in row.iter_mut().zip(slots) {
-            let previous = f64::from(*regret);
-            let factor = discount.regret_factor(previous);
-            *regret = (previous * factor + values[slot] - node_values[slot]) as f32;
+    regrets: &'a mut [f32],
+    strategy_sums: &'a mut [f32],
+    /// 끝 지점들의 가치 중 아직 만나지 않은 것.
+    ends: ChunksExact<'a, f64>,
+}
+
+impl<'a> Climb<'a> {
+    /// `node`에서 갱신하는 플레이어의 콤보별 가치를 `out`에 쓴다.
+    fn node_values(&mut self, node: &Node, hero_reach: &[f64], out: &mut [f64]) {
+        let decision = match node {
+            Node::Decision(decision) => decision,
+            Node::Chance(_) | Node::Terminal(_) => return out.copy_from_slice(self.next_end()),
+        };
+        if let [only] = decision.children.as_slice() {
+            // 고를 것이 하나뿐이면 빈도가 언제나 1이라 배울 것이 없다.
+            self.node_values(only, hero_reach, out);
+        } else if decision.player == self.hero {
+            self.hero_values(decision, hero_reach, out);
+        } else {
+            self.sum_children(decision, hero_reach, out);
         }
     }
-    let sums = decision.strategy_sum.rows_mut(actions, slots.len());
-    for (row, frequencies) in sums.zip(strategy.chunks_exact(width)) {
-        for (sum, &slot) in row.iter_mut().zip(slots) {
-            let added = hero_reach[slot] * frequencies[slot];
-            *sum = (f64::from(*sum) * discount.strategy + added) as f32;
+
+    /// [`Climb::node_values`]와 같지만, `node`가 끝 지점이면 이미 구해 둔 배열을 `space`에 옮기지
+    /// 않고 그대로 돌려준다.
+    fn child_values<'v>(
+        &mut self,
+        node: &Node,
+        hero_reach: &[f64],
+        space: &'v mut [f64],
+    ) -> &'v [f64]
+    where
+        'a: 'v,
+    {
+        if let Node::Decision(_) = node {
+            self.node_values(node, hero_reach, space);
+            space
+        } else {
+            self.next_end()
+        }
+    }
+
+    fn next_end(&mut self) -> &'a [f64] {
+        self.ends.next().expect("끝 지점마다 가치가 하나씩 있다")
+    }
+
+    /// 상대가 행동하는 노드의 가치. 상대의 빈도는 끝 지점의 가치에 이미 들어 있다.
+    fn sum_children(&mut self, decision: &Decision, hero_reach: &[f64], out: &mut [f64]) {
+        let mut space = scratch(out.len());
+        let (first, rest) = decision.children.split_first().expect("행동이 있다");
+        self.node_values(first, hero_reach, out);
+        for child in rest {
+            add(out, self.child_values(child, hero_reach, &mut space));
+        }
+    }
+
+    /// 갱신하는 플레이어가 행동하는 노드의 가치를 구하고 누적값을 갱신한다.
+    fn hero_values(&mut self, decision: &Decision, hero_reach: &[f64], out: &mut [f64]) {
+        let discount = self.discount;
+        let width = out.len();
+        let actions = decision.actions.len();
+        let entries = decision.entries(width);
+        let mut space = scratch((2 * actions + 2) * width);
+        let (strategy, rest) = space.split_at_mut(actions * width);
+        // 노드의 가치를 빼기 전의 새 누적 regret. 끝에 한 번만 `f32`로 줄인다.
+        let (advanced, rest) = rest.split_at_mut(actions * width);
+        let (reach, computed) = rest.split_at_mut(width);
+        frequencies(&self.regrets[entries.clone()], actions, strategy);
+        for (action, child) in decision.children.iter().enumerate() {
+            let row = entries.start + action * width..entries.start + (action + 1) * width;
+            let frequencies = &strategy[action * width..][..width];
+            product(hero_reach, frequencies, reach);
+            let sums = &mut self.strategy_sums[row.clone()];
+            for (sum, reach) in sums.iter_mut().zip(&*reach) {
+                *sum = (f64::from(*sum) * discount.strategy + reach) as f32;
+            }
+            let values = self.child_values(child, reach, computed);
+            if action == 0 {
+                product(frequencies, values, out);
+            } else {
+                add_product(out, frequencies, values);
+            }
+            let advanced = &mut advanced[action * width..][..width];
+            let regrets = &self.regrets[row];
+            for ((advanced, regret), value) in advanced.iter_mut().zip(regrets).zip(values) {
+                let previous = f64::from(*regret);
+                *advanced = previous * discount.regret_factor(previous) + value;
+            }
+        }
+        for (regrets, advanced) in self.regrets[entries]
+            .chunks_exact_mut(width)
+            .zip(advanced.chunks_exact(width))
+        {
+            for ((regret, advanced), node_value) in regrets.iter_mut().zip(advanced).zip(&*out) {
+                *regret = (advanced - node_value) as f32;
+            }
         }
     }
 }

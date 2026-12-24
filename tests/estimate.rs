@@ -68,7 +68,10 @@ fn cards_that_differ_only_by_suit_are_counted_once() {
 #[test]
 fn a_tree_far_too_big_to_build_is_estimated_without_building_it() {
     let config = SpotConfig {
-        bet_tree: BetTree::default(),
+        bet_tree: BetTree {
+            raise_cap: 2,
+            ..BetTree::default()
+        },
         starting_pot: 5.5,
         effective_stack: 97.5,
         oop_range: WIDE.parse().unwrap(),

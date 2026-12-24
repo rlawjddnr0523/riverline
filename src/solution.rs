@@ -13,7 +13,8 @@ use crate::exploitability::{Play, exploitability, node_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
 use crate::symmetry::Suits;
-use crate::tree::{Action, Decision, Layout, Node, TreeSize, game_tree};
+use crate::tables::{self, View};
+use crate::tree::{Action, Decision, Layout, Node, Street};
 use crate::values::{dot, product, zeros};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
@@ -77,20 +78,15 @@ pub fn solve_observed(
     let spot = Spot::new(config)?;
     let layout = spot.layout();
     let runouts = spot.runouts(&layout);
-    let board = Board::new(spot.board, layout.union(), &runouts);
+    let board = Board::new(spot.board, &layout, &runouts);
     let oop = spot.initial_reach(&layout, Player::Oop);
     let ip = spot.initial_reach(&layout, Player::Ip);
-    let mut root: Node = game_tree(
-        &spot.bet_tree,
-        spot.stack,
-        spot.board,
-        spot.previous_aggressor,
-        &runouts,
-    );
+    let street = spot.game_tree();
+    let mut tables = tables::zeroed(&street, &board);
 
     let pool = thread_pool(spot.threads);
 
-    let mut values = zeros(layout.union().len());
+    let mut values = [Player::Oop, Player::Ip].map(|player| zeros(layout.width(player)));
     let mut iterations = 0;
     let mut update_time = Duration::ZERO;
     let exploitability = loop {
@@ -99,12 +95,9 @@ pub fn solve_observed(
         let update_started = Instant::now();
         pool.install(|| {
             for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
-                let pass = Pass {
-                    layout: &layout,
-                    hero,
-                    discount,
-                };
-                dcfr::update(&mut root, &board, pass, own, opponent, &mut values);
+                let pass = Pass { hero, discount };
+                let values = &mut values[hero.index()];
+                dcfr::update(&street, &board, pass, &mut tables, own, opponent, values);
             }
         });
 
@@ -113,11 +106,16 @@ pub fn solve_observed(
 
         let is_last = iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
-            let exploitability = pool.install(|| exploitability(&root, &board, &layout, &oop, &ip));
+            let root = View {
+                street: &street,
+                board: &board,
+                tables: &tables,
+            };
+            let exploitability = pool.install(|| exploitability(root, &oop, &ip));
             observe(Progress::Checked {
                 iterations,
                 exploitability,
-                first_choice: &first_choice(&root, &board, &layout, &spot),
+                first_choice: &first_choice(root, &layout, &spot),
             });
             if is_last || exploitability <= spot.target_exploitability {
                 break exploitability;
@@ -126,7 +124,8 @@ pub fn solve_observed(
     };
 
     Ok(Solution {
-        root,
+        street,
+        tables,
         board,
         pool,
         layout,
@@ -152,8 +151,8 @@ fn thread_pool(threads: usize) -> ThreadPool {
 }
 
 /// [`FirstChoice`]를 만든다. 트리를 순회하지 않아 반복에 비하면 거의 시간이 들지 않는다.
-fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> FirstChoice {
-    let mut node = root;
+fn first_choice(root: View, layout: &Layout, spot: &Spot) -> FirstChoice {
+    let mut node = &root.street.root;
     let decision = loop {
         let Node::Decision(decision) = node else {
             unreachable!("첫 스트리트에는 둘 이상 고를 수 있는 결정이 있다");
@@ -166,18 +165,12 @@ fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> Fir
         }
     };
     let player = decision.player;
-    let width = layout.union().len();
-    let slots = layout.slots(player);
-    let mut frequencies = zeros(decision.actions.len() * width);
-    decision
-        .strategy_sum
-        .frequencies(decision.actions.len(), slots, width, &mut frequencies);
-    let opponent = match player {
-        Player::Oop => Player::Ip,
-        Player::Ip => Player::Oop,
-    };
+    let width = layout.width(player);
+    let frequencies = root.average_strategy(decision, width);
+    let opponent_reach = spot.initial_reach(layout, player.opponent());
     let mut compatible = zeros(width);
-    board.compatible_reach(&spot.initial_reach(layout, opponent), &mut compatible);
+    root.board
+        .compatible_reach(player, &opponent_reach, &mut compatible);
     let mut pairs = zeros(width);
     product(&spot.initial_reach(layout, player), &compatible, &mut pairs);
     FirstChoice {
@@ -187,7 +180,7 @@ fn first_choice(root: &Node, board: &Board, layout: &Layout, spot: &Spot) -> Fir
         combos: spot
             .range(player)
             .iter()
-            .zip(slots)
+            .zip(layout.slots(player))
             .map(|(&(combo, _), &slot)| {
                 let row = frequencies.chunks_exact(width).map(|row| row[slot] as f32);
                 (combo, row.collect())
@@ -223,7 +216,8 @@ pub struct TreeEstimate {
     /// 결정, 찬스, 종료 노드를 모두 센 수.
     pub nodes: u64,
     pub decision_nodes: u64,
-    /// 게임 트리와 보드별 콤보 목록이 쓰는 바이트 수. 프로그램 자체가 쓰는 몇 MB는 빠진다.
+    /// 노드별 누적값과 보드별 콤보 목록이 쓰는 바이트 수. 프로그램 자체와 스레드마다의
+    /// 임시 배열이 쓰는 수십 MB는 빠진다.
     pub memory_bytes: u64,
 }
 
@@ -233,18 +227,12 @@ pub fn estimate(config: &SpotConfig) -> Result<TreeEstimate, SpotError> {
     let spot = Spot::new(config)?;
     let layout = spot.layout();
     let runouts = spot.runouts(&layout);
-    let size: TreeSize = game_tree(
-        &spot.bet_tree,
-        spot.stack,
-        spot.board,
-        spot.previous_aggressor,
-        &runouts,
-    );
-    let boards = Board::memory_bytes(spot.board, layout.union(), &runouts);
+    let size = spot.game_tree().size(runouts.boards());
+    let boards = Board::memory_bytes(spot.board, &layout, &runouts);
     Ok(TreeEstimate {
-        nodes: size.nodes,
-        decision_nodes: size.decision_nodes,
-        memory_bytes: size.memory_bytes(&layout) + boards,
+        nodes: size.nodes as u64,
+        decision_nodes: size.decision_nodes as u64,
+        memory_bytes: (size.table_len * size_of::<f32>()) as u64 + boards,
     })
 }
 
@@ -312,7 +300,10 @@ impl std::error::Error for PathError {}
 
 /// 풀이 결과. 전략은 모두 평균 전략이다.
 pub struct Solution {
-    root: Node,
+    /// 첫 스트리트.
+    street: Street,
+    /// 트리 전체의 누적값.
+    tables: Vec<f32>,
     /// 루트의 보드.
     board: Board,
     /// 풀 때 쓴 스레드. 노드 조회도 여기서 순회한다.
@@ -365,7 +356,7 @@ impl Solution {
         let mut at = self.start();
         for &action in path {
             let index = at.node.actions().iter().position(|&a| a == action)?;
-            at.act(index, &self.layout);
+            at.act(index);
         }
         match at.node {
             Node::Decision(decision) => Some(self.strategy(decision, &at)),
@@ -383,7 +374,7 @@ impl Solution {
         for found in steps {
             step += 1;
             match at.node {
-                Node::Chance(children) => {
+                Node::Chance(index) => {
                     let card = found
                         .strip_prefix(street_after(at.cards))
                         .and_then(|card| card.strip_prefix(':'))
@@ -394,7 +385,7 @@ impl Solution {
                             street: street_after(at.cards),
                             found: found.to_string(),
                         })?;
-                    at.deal(card, children);
+                    at.deal(card, *index);
                 }
                 _ => {
                     let actions = at.node.actions();
@@ -406,14 +397,16 @@ impl Solution {
                             found: found.to_string(),
                             available: actions.to_vec(),
                         })?;
-                    at.act(index, &self.layout);
+                    at.act(index);
                 }
             }
         }
         match at.node {
             Node::Decision(decision) => Ok(self.strategy(decision, &at)),
             // 올인 뒤에는 카드만 깔리므로 카드를 더 적어도 결정 노드가 없다.
-            Node::Chance(_) if !at.node.has_decision() => Err(PathError::HandOver { step }),
+            Node::Chance(_) if !at.street.street.has_decision(at.node) => {
+                Err(PathError::HandOver { step })
+            }
             Node::Chance(_) => Err(PathError::AwaitingCard {
                 step,
                 street: street_after(at.cards),
@@ -422,29 +415,19 @@ impl Solution {
         }
     }
 
-    /// 액션 순서로 이어 붙인 콤보별 평균 전략.
-    fn average_strategy(&self, decision: &Decision) -> Vec<f64> {
-        let actions = decision.actions.len();
-        let width = self.layout.union().len();
-        let mut strategy = zeros(actions * width);
-        decision.strategy_sum.frequencies(
-            actions,
-            self.layout.slots(decision.player),
-            width,
-            &mut strategy,
-        );
-        strategy
-    }
-
     fn start(&self) -> Location<'_> {
+        let players = [Player::Oop, Player::Ip];
         Location {
-            node: &self.root,
-            board: &self.board,
+            street: View {
+                street: &self.street,
+                board: &self.board,
+                tables: &self.tables,
+            },
+            node: &self.street.root,
             cards: self.spot.board,
             suits: Suits::UNCHANGED,
-            slots: (0..self.layout.union().len()).collect(),
-            oop_reach: self.spot.initial_reach(&self.layout, Player::Oop),
-            ip_reach: self.spot.initial_reach(&self.layout, Player::Ip),
+            slots: players.map(|player| (0..self.layout.width(player)).collect()),
+            reach: players.map(|player| self.spot.initial_reach(&self.layout, player)),
         }
     }
 
@@ -453,32 +436,25 @@ impl Solution {
     /// 값 배열은 모두 트리의 수트로 계산하고, 콤보의 결과를 꺼낼 때만 `at.slots`로 바꾼다.
     fn strategy(&self, decision: &Decision, at: &Location) -> NodeStrategy {
         let player = decision.player;
-        let (reach, opponent_reach) = match player {
-            Player::Oop => (&at.oop_reach, &at.ip_reach),
-            Player::Ip => (&at.ip_reach, &at.oop_reach),
-        };
-        let (reach, opponent_reach) = (at.in_tree(reach), at.in_tree(opponent_reach));
-        let frequencies = self.average_strategy(decision);
-        let width = self.layout.union().len();
+        let reach = at.reach_in_tree(player);
+        let opponent_reach = at.reach_in_tree(player.opponent());
+        let width = self.layout.width(player);
+        let frequencies = at.street.average_strategy(decision, width);
 
         let mut compatible = zeros(width);
-        at.board.compatible_reach(&opponent_reach, &mut compatible);
+        at.street
+            .board
+            .compatible_reach(player, &opponent_reach, &mut compatible);
         let mut values = zeros(width);
-        let (node, board) = (at.node, at.board);
+        let (street, node) = (at.street, at.node);
         self.pool.install(|| {
-            node_values(
-                node,
-                board,
-                &self.layout,
-                player,
-                Play::Average,
-                &opponent_reach,
-                &mut values,
-            );
+            let play = Play::Average;
+            node_values(street, node, player, play, &opponent_reach, &mut values);
         });
         let mut showdown = zeros(width);
-        at.board
-            .showdown_over_runouts(&opponent_reach, &mut showdown);
+        at.street
+            .board
+            .showdown_over_runouts(player, &opponent_reach, &mut showdown);
 
         // 콤보와 상대 콤보의 조합이 이 노드에 올 확률이다.
         let mut pairs = zeros(width);
@@ -490,7 +466,7 @@ impl Solution {
             .zip(self.layout.slots(player))
             .filter(|((combo, _), _)| !combo.overlaps(at.cards))
             .map(|(&(combo, weight), &slot)| {
-                let i = at.slots[slot];
+                let i = at.slots[player.index()][slot];
                 // 맞붙을 상대 콤보가 없으면 EV와 에퀴티는 정해지지 않는다.
                 let against = (compatible[i] > 0.0).then_some(compatible[i]);
                 // 노드 가치는 시작 팟의 절반을 낸 것으로 보고 손익을 센다. 여기에 그 절반과
@@ -524,69 +500,63 @@ impl Solution {
 
 /// 루트에서 액션 경로를 따라 도착한 지점.
 struct Location<'a> {
+    /// `node`가 있는 스트리트.
+    street: View<'a>,
     node: &'a Node,
-    board: &'a Board,
     /// 여기까지 깔린 카드.
     cards: CardSet,
     /// 트리에는 대표 카드만 있다. 실제로 깔린 카드의 수트를 이 순열로 바꾸면 `node`와 `board`를
     /// 만든 카드가 된다.
     suits: Suits,
-    /// 값 배열의 칸마다, 그 콤보의 수트를 `suits`로 바꾼 콤보의 칸.
-    slots: Vec<usize>,
-    /// 시작 가중치에 여기까지의 평균 전략 빈도를 곱한 값.
-    oop_reach: Vec<f64>,
-    ip_reach: Vec<f64>,
+    /// 플레이어마다, 값 배열의 칸마다, 그 콤보의 수트를 `suits`로 바꾼 콤보의 칸.
+    slots: [Vec<usize>; 2],
+    /// 플레이어마다, 시작 가중치에 여기까지의 평균 전략 빈도를 곱한 값.
+    reach: [Vec<f64>; 2],
 }
 
-impl<'a> Location<'a> {
-    /// 콤보의 칸 순서인 배열을 트리의 수트로 옮긴다.
-    fn in_tree(&self, values: &[f64]) -> Vec<f64> {
-        let mut moved = zeros(values.len());
-        for (&value, &slot) in values.iter().zip(&self.slots) {
+impl Location<'_> {
+    /// `player`의 도달 확률을 트리의 수트로 옮긴 것.
+    fn reach_in_tree(&self, player: Player) -> Vec<f64> {
+        let reach = &self.reach[player.index()];
+        let mut moved = zeros(reach.len());
+        for (&value, &slot) in reach.iter().zip(&self.slots[player.index()]) {
             moved[slot] = value;
         }
         moved
     }
 
-    /// 찬스 노드에서 보드에 없는 `card`를 깐다.
-    fn deal(&mut self, card: Card, children: &'a [Node]) {
+    /// 이 스트리트의 `chance`번째 찬스 노드에서 보드에 없는 `card`를 깐다.
+    fn deal(&mut self, card: Card, chance: usize) {
         let in_tree = self.suits.card(card);
         let index = unseen(self.suits.cards(self.cards))
             .position(|c| c == in_tree)
             .expect("보드에 없는 카드는 수트를 바꿔도 보드에 없다");
-        let board: &'a Board = self.board;
-        let deal = &board.deals()[index];
-        self.node = &children[deal.computed];
-        self.board = &board.runouts()[deal.computed];
+        let deal = &self.street.board.deals()[index];
+        self.street = self.street.runouts(chance)[deal.computed];
+        self.node = &self.street.street.root;
         if let Some(mirror) = &deal.mirror {
             self.suits = mirror.suits.after(self.suits);
-            for slot in &mut self.slots {
-                *slot = mirror.slots[*slot];
+            for (player, slots) in [Player::Oop, Player::Ip].into_iter().zip(&mut self.slots) {
+                for slot in slots {
+                    *slot = mirror.slots(player)[*slot];
+                }
             }
         }
         self.cards.insert(card);
     }
 
     /// 결정 노드의 `index`번째 행동을 따라간다.
-    fn act(&mut self, index: usize, layout: &Layout) {
+    fn act(&mut self, index: usize) {
         let node = self.node;
         let Node::Decision(decision) = node else {
             unreachable!("행동은 결정 노드에서만 고른다");
         };
-        let reach = match decision.player {
-            Player::Oop => &mut self.oop_reach,
-            Player::Ip => &mut self.ip_reach,
-        };
+        let player = decision.player.index();
+        let reach = &mut self.reach[player];
         let width = reach.len();
-        let mut frequencies = zeros(decision.actions.len() * width);
-        decision.strategy_sum.frequencies(
-            decision.actions.len(),
-            layout.slots(decision.player),
-            width,
-            &mut frequencies,
-        );
+        let frequencies = self.street.average_strategy(decision, width);
         let row = &frequencies[index * width..][..width];
-        for (reach, &slot) in reach.iter_mut().zip(&self.slots) {
+        for (reach, &slot) in reach.iter_mut().zip(&self.slots[player]) {
             *reach *= row[slot];
         }
         self.node = &decision.children[index];

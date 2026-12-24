@@ -137,6 +137,50 @@ fn toy_spot_matches_formula_when_ip_bets_after_check() {
     }
 }
 
+/// 벳하는 쪽의 레인지가 너츠와 블러프뿐이면 언제나 가장 큰 벳이 가장 좋다. 그래서 작은 벳을
+/// 함께 허용해도 정답은 가장 큰 벳 하나만 있을 때와 같다. 블러프의 가중치가 1이 아니면 그만큼
+/// 더 자주 벳해서 비율을 맞춘다.
+#[test]
+fn toy_spot_uses_the_largest_of_many_bet_sizes() {
+    let (size, bluff_ratio, call_frequency) = TOY_ANSWERS[3];
+    let bluff_weight = 0.75;
+    let polarized: Range = "8h8d,8h8c,8d8c,7c6c:0.75,7d6d:0.75,7h6h:0.75,7s6s:0.75"
+        .parse()
+        .unwrap();
+    for bettor in [Player::Oop, Player::Ip] {
+        let mut spot = toy_spot(Vec::new(), Vec::new(), size);
+        spot.bet_tree.river = [0.25, 0.5, 1.0, size].map(BetSize::Pot).to_vec();
+        let (betting, catching, before) = match bettor {
+            Player::Oop => (&mut spot.oop_range, &mut spot.ip_range, vec![]),
+            Player::Ip => (&mut spot.ip_range, &mut spot.oop_range, vec![Action::Check]),
+        };
+        *betting = polarized.clone();
+        *catching = range(&combos(BLUFF_CATCHERS));
+        // IP가 벳하는 쪽일 때, 작은 벳이 있으면 OOP는 체크보다 먼저 벳하는 것이 낫다. 앞
+        // 스트리트에서 IP가 벳한 것으로 두어 체크만 하게 한다.
+        spot.previous_aggressor = Some(Player::Ip).filter(|&player| player == bettor);
+        let solution = solve(&spot).unwrap();
+
+        let bet = Action::Bet(size);
+        let node = solution.node(&before).unwrap();
+        assert_eq!(node.actions.len(), 5);
+        let nut_bets = total(&node, &combos(NUTS), bet);
+        let bluff_bets = bluff_weight * total(&node, &combos(BLUFFS), bet);
+        let facing_bet = solution.node(&[before, vec![bet]].concat()).unwrap();
+        let calls = total(&facing_bet, &combos(BLUFF_CATCHERS), Action::Call);
+        let check = |actual, expected, what: &str| {
+            assert_close(actual, expected, 0.02, &format!("{bettor:?} {what}"));
+        };
+        check(nut_bets / 3.0, 1.0, "너츠의 가장 큰 벳");
+        check(
+            bluff_bets / (bluff_bets + nut_bets),
+            bluff_ratio,
+            "블러프 비율",
+        );
+        check(calls / 6.0, call_frequency, "콜 빈도");
+    }
+}
+
 /// 두 레인지가 카드를 많이 공유하고(블로커) 무승부도 나오는 스팟.
 fn blocker_spot() -> SpotConfig {
     SpotConfig {

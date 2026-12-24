@@ -231,14 +231,43 @@ fn exploitability_matches_pairwise_enumeration_over_every_turn_and_river() {
 
 #[test]
 fn flop_spot_converges_to_the_target_exploitability() {
+    // 스택 50은 플랍 벳이 바로 올인이라 콜 뒤 턴과 리버에 결정이 없다.
+    for effective_stack in [50.0, 500.0] {
+        let spot = SpotConfig {
+            effective_stack,
+            target_exploitability: 0.005,
+            max_iterations: 1_000,
+            ..flop_spot()
+        };
+        let solution = solve(&spot).unwrap();
+        assert!(solution.exploitability() <= 0.005, "스택 {effective_stack}");
+        assert!(solution.iterations() < 1_000, "스택 {effective_stack}");
+    }
+}
+
+/// 콤보가 하나뿐인 OOP 레인지는 턴이나 리버에 그 카드가 깔리면 통째로 사라진다.
+#[test]
+fn a_dealt_card_may_block_a_whole_range() {
     let spot = SpotConfig {
-        target_exploitability: 0.005,
-        max_iterations: 1_000,
+        oop_range: "AsQh".parse().unwrap(),
+        ip_range: "JsJd,8h8d".parse().unwrap(),
+        max_iterations: 20,
+        target_exploitability: 0.0,
         ..flop_spot()
     };
     let solution = solve(&spot).unwrap();
-    assert!(solution.exploitability() <= 0.005);
-    assert!(solution.iterations() < 1_000);
+    let expected = Enumeration {
+        spot: &spot,
+        solution: &solution,
+    }
+    .exploitability();
+    assert!((solution.exploitability() - expected).abs() < 1e-6);
+    for path in [
+        "check/check/turn:As",
+        "check/check/turn:3h/check/check/river:As",
+    ] {
+        assert!(solution.node_at(path).unwrap().combos.is_empty(), "{path}");
+    }
 }
 
 #[test]

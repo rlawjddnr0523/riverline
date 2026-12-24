@@ -18,9 +18,11 @@ mod preflop;
 mod push_fold;
 mod range;
 mod representative_flops;
+mod routes;
 mod solution;
 mod spot;
 mod symmetry;
+mod tables;
 mod tree;
 mod values;
 

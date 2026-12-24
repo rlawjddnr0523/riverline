@@ -6,7 +6,7 @@ use crate::card::{Card, CardSet};
 use crate::combo::Combo;
 use crate::range::Range;
 use crate::symmetry::Runouts;
-use crate::tree::{BetSize, BetTree, Layout};
+use crate::tree::{BetSize, BetTree, Layout, Street, game_tree};
 use crate::values::zeros;
 
 /// 헤즈업의 두 플레이어.
@@ -23,6 +23,14 @@ impl Player {
         match self {
             Player::Oop => Player::Ip,
             Player::Ip => Player::Oop,
+        }
+    }
+
+    /// 플레이어마다 하나씩 담은 배열의 순번. OOP, IP 순이다.
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Player::Oop => 0,
+            Player::Ip => 1,
         }
     }
 }
@@ -227,16 +235,25 @@ impl Spot {
         Layout::new(&combos(&self.oop_range), &combos(&self.ip_range))
     }
 
+    /// 이 스팟의 베팅 트리.
+    pub(crate) fn game_tree(&self) -> Street {
+        game_tree(
+            &self.bet_tree,
+            self.stack,
+            self.board.len(),
+            self.previous_aggressor,
+        )
+    }
+
     /// 루트에서 앞으로 깔릴 카드의 구성. 수트만 다른 카드는 묶는다.
     pub(crate) fn runouts(&self, layout: &Layout) -> Runouts {
         let ranges = [self.oop_range.as_slice(), self.ip_range.as_slice()];
-        Runouts::new(self.board, layout.union(), ranges)
+        Runouts::new(self.board, layout, ranges)
     }
 
-    /// 루트에서의 도달 확률. `layout`의 칸마다 값 하나이며, 레인지에 든 콤보는 그 가중치,
-    /// 나머지는 0이다.
+    /// 루트에서 `player`의 도달 확률. 콤보마다 레인지의 가중치다.
     pub(crate) fn initial_reach(&self, layout: &Layout, player: Player) -> Vec<f64> {
-        let mut reach = zeros(layout.union().len());
+        let mut reach = zeros(layout.width(player));
         for (&slot, &(_, weight)) in layout.slots(player).iter().zip(self.range(player)) {
             reach[slot] = f64::from(weight);
         }

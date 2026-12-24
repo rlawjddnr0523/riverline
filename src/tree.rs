@@ -1,12 +1,14 @@
-//! 게임 트리와 노드별 누적값.
+//! 게임 트리의 모양과 콤보의 칸 배치.
 
 use std::fmt;
+use std::ops::Range;
 
-use crate::board::Board;
+use crate::board::{Board, Payoff};
 use crate::card::CardSet;
 use crate::combo::Combo;
+use crate::routes::Routes;
 use crate::spot::Player;
-use crate::symmetry::Runouts;
+use crate::symmetry::Boards;
 
 /// 벳 크기 하나.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,11 +83,53 @@ impl fmt::Display for Action {
     }
 }
 
+/// 한 스트리트의 베팅 트리와 그 뒤의 스트리트들.
+///
+/// 어느 카드가 깔려도 베팅의 모양은 같으므로 보드마다 만들지 않고 하나를 함께 쓴다. 보드마다
+/// 다른 것은 누적값뿐이고 [`tables`](crate::tables)가 따로 담는다.
+pub(crate) struct Street {
+    pub(crate) root: Node,
+    /// `root`에서 이 스트리트의 끝 지점들까지 가는 길.
+    pub(crate) routes: Routes,
+    /// 찬스 노드마다, 카드가 깔린 뒤의 스트리트. [`Node::Chance`]의 순번 순이다.
+    next: Vec<Street>,
+    /// 보드 하나에서의 크기. 순번은 더 깔린 카드의 수이고, 0은 이 스트리트 자신이다.
+    shapes: [Shape; 3],
+}
+
+/// 보드 하나에 있는 노드와 누적값의 수.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    nodes: usize,
+    decision_nodes: usize,
+    /// 플레이어마다, 결정 노드들의 액션 수의 합. 액션마다 regret과 strategy가 콤보 수만큼씩 있다.
+    rows: [usize; 2],
+}
+
+impl Shape {
+    fn add(&mut self, other: Shape) {
+        self.nodes += other.nodes;
+        self.decision_nodes += other.decision_nodes;
+        for (rows, other) in self.rows.iter_mut().zip(other.rows) {
+            *rows += other;
+        }
+    }
+}
+
+/// 트리의 크기.
+#[derive(Default)]
+pub(crate) struct TreeSize {
+    pub(crate) nodes: usize,
+    pub(crate) decision_nodes: usize,
+    /// 누적값의 수.
+    pub(crate) table_len: usize,
+}
+
 /// 게임 트리의 한 지점.
 pub(crate) enum Node {
     Decision(Decision),
-    /// 다음 카드가 깔리는 지점. 자식은 대표 카드마다 하나이고 [`Board::runouts`]와 같은 순서다.
-    Chance(Vec<Node>),
+    /// 다음 카드가 깔리는 지점. 이 스트리트의 찬스 노드 중 몇 번째인지다.
+    Chance(usize),
     Terminal(Terminal),
 }
 
@@ -97,14 +141,90 @@ impl Node {
             Node::Chance(_) | Node::Terminal(_) => &[],
         }
     }
+}
 
-    /// 이 노드나 그 아래에 결정 노드가 있는지.
-    pub(crate) fn has_decision(&self) -> bool {
-        match self {
+impl Street {
+    fn new(mut root: Node, next: Vec<Street>) -> Street {
+        let mut own = Shape::default();
+        place(&mut root, &mut own);
+        let mut shapes = [own, Shape::default(), Shape::default()];
+        for street in &next {
+            shapes[1].add(street.shapes[0]);
+            shapes[2].add(street.shapes[1]);
+        }
+        Street {
+            routes: Routes::new(&root),
+            root,
+            next,
+            shapes,
+        }
+    }
+
+    /// 이 스트리트에서 `player`의 결정 노드들의 액션 수의 합.
+    pub(crate) fn rows(&self, player: Player) -> usize {
+        self.shapes[0].rows[player.index()]
+    }
+
+    /// `index`번째 찬스 노드 다음의 스트리트.
+    pub(crate) fn next(&self, index: usize) -> &Street {
+        &self.next[index]
+    }
+
+    /// 찬스 노드마다, 카드가 깔린 뒤의 스트리트. 끝 지점들을 차례로 만나는 순서와 같다.
+    pub(crate) fn next_streets(&self) -> &[Street] {
+        &self.next
+    }
+
+    /// 이 스트리트와 그 뒤 스트리트 전체의 크기. `boards`는 이 스트리트의 보드에서
+    /// [`Runouts::boards`](crate::symmetry::Runouts::boards)다.
+    pub(crate) fn size(&self, boards: [Boards; 3]) -> TreeSize {
+        let mut size = TreeSize::default();
+        for (shape, boards) in self.shapes.iter().zip(boards) {
+            size.nodes += shape.nodes * boards.count;
+            size.decision_nodes += shape.decision_nodes * boards.count;
+            for (rows, width) in shape.rows.iter().zip(boards.widths) {
+                size.table_len += 2 * rows * width;
+            }
+        }
+        size
+    }
+
+    /// 이 스트리트와 그 뒤 스트리트 전체의 누적값의 수.
+    pub(crate) fn table_len(&self, boards: [Boards; 3]) -> usize {
+        self.size(boards).table_len
+    }
+
+    /// 다음 스트리트들의 누적값에서 `index`번째 찬스 노드의 것이 시작하는 위치.
+    pub(crate) fn below_start(&self, index: usize, boards: [Boards; 3]) -> usize {
+        let [_, next, after] = boards;
+        let below = |street: &Street| street.table_len([next, after, Boards::default()]);
+        self.next[..index].iter().map(below).sum()
+    }
+
+    /// 이 스트리트의 `node`나 그 아래에 결정 노드가 있는지.
+    pub(crate) fn has_decision(&self, node: &Node) -> bool {
+        match *node {
             Node::Decision(_) => true,
-            // 어느 카드가 깔려도 베팅 트리의 모양은 같다.
-            Node::Chance(children) => children.first().is_some_and(Node::has_decision),
+            Node::Chance(index) => {
+                let next = self.next(index);
+                next.has_decision(&next.root)
+            }
             Node::Terminal(_) => false,
+        }
+    }
+}
+
+/// `node`와 그 아래의 결정 노드에 순회하는 순서대로 누적값의 자리를 정하고 노드를 센다.
+fn place(node: &mut Node, shape: &mut Shape) {
+    shape.nodes += 1;
+    if let Node::Decision(decision) = node {
+        shape.decision_nodes += 1;
+        let rows = &mut shape.rows[decision.player.index()];
+        let start = *rows;
+        *rows += decision.actions.len();
+        decision.rows = start..*rows;
+        for child in &mut decision.children {
+            place(child, shape);
         }
     }
 }
@@ -113,13 +233,24 @@ impl Node {
 ///
 /// `stake`는 이긴 쪽이 얻고 진 쪽이 잃는 양이며 시작 팟 대비 비율이다.
 /// 시작 팟을 절반씩 낸 것으로 보면 두 플레이어의 가치 합이 항상 0이 된다.
+#[derive(Clone, Copy)]
 pub(crate) enum Terminal {
     Fold { folder: Player, stake: f64 },
     Showdown { stake: f64 },
 }
 
 impl Terminal {
-    /// `hero`의 콤보별 가치를 `out`에 쓴다. 상대의 도달 확률로만 가중한 값이다.
+    /// `hero`가 상대 콤보마다 얻는 양.
+    pub(crate) fn payoff(&self, hero: Player) -> (Payoff, f64) {
+        match *self {
+            Terminal::Showdown { stake } => (Payoff::Showdown, stake),
+            Terminal::Fold { folder, stake } if folder == hero => (Payoff::Fixed, -stake),
+            Terminal::Fold { stake, .. } => (Payoff::Fixed, stake),
+        }
+    }
+
+    /// `hero`의 콤보별 가치를 `out`에 쓴다. 상대의 도달 확률로만 가중한 값이다. 배열은 모두 칸
+    /// 순서다.
     pub(crate) fn values(
         &self,
         board: &Board,
@@ -127,19 +258,8 @@ impl Terminal {
         opponent_reach: &[f64],
         out: &mut [f64],
     ) {
-        let stake = match *self {
-            Terminal::Showdown { stake } => {
-                board.showdown(opponent_reach, out);
-                stake
-            }
-            Terminal::Fold { folder, stake } => {
-                board.compatible_reach(opponent_reach, out);
-                if folder == hero { -stake } else { stake }
-            }
-        };
-        for value in out.iter_mut() {
-            *value *= stake;
-        }
+        let (payoff, stake) = self.payoff(hero);
+        board.settle_one(hero, payoff, stake, opponent_reach, out);
     }
 }
 
@@ -149,241 +269,98 @@ pub(crate) struct Decision {
     pub(crate) invested: f64,
     pub(crate) actions: Vec<Action>,
     pub(crate) children: Vec<Node>,
-    pub(crate) regrets: ActionTable,
-    pub(crate) strategy_sum: ActionTable,
+    /// 액션마다, 이 스트리트의 `player`의 누적값에서 몇 번째 행을 쓰는지. 한 행에 콤보마다 하나씩
+    /// 있다.
+    pub(crate) rows: Range<usize>,
 }
 
-/// 값 배열과 누적값 표가 어떤 콤보를 담는지.
+impl Decision {
+    /// 이 스트리트의 `player`의 누적값에서 이 결정의 것이 있는 위치. 값 배열의 길이가 `width`인
+    /// 보드에서다.
+    pub(crate) fn entries(&self, width: usize) -> Range<usize> {
+        self.rows.start * width..self.rows.end * width
+    }
+}
+
+/// 값 배열과 누적값의 행이 어떤 콤보를 담는지.
 ///
-/// 값 배열의 칸은 두 시작 레인지의 합집합에 든 콤보다. 레인지 밖의 콤보는 도달 확률이 0이라
-/// 어느 값에도 영향을 주지 않으므로 계산하지 않는다. 두 플레이어가 같은 칸 번호를 써서, 상대의
-/// 같은 콤보를 바로 찾을 수 있다. 누적값은 플레이어마다 자기 레인지의 콤보만 저장한다.
-pub(crate) struct Layout {
-    /// 콤보 인덱스 순.
-    union: Vec<Combo>,
-    /// 플레이어마다 레인지 콤보의 칸 번호. 레인지에 적은 순서다.
-    oop: Vec<usize>,
-    ip: Vec<usize>,
+/// 플레이어마다 자기 시작 레인지의 콤보만 담는다. 레인지 밖의 콤보는 도달 확률이 0이라 어느
+/// 값에도 영향을 주지 않으므로 계산하지 않는다. 플랍과 턴에서는 도달 확률, 가치, 전략, 누적값이
+/// 모두 여기서 정한 칸 순서를 쓴다. 리버에서는 [`Board`]의 보드 순서를 쓴다.
+pub(crate) struct Layout([PlayerLayout; 2]);
+
+struct PlayerLayout {
+    /// 칸 순서로 적은 콤보. 콤보 인덱스 순이다.
+    combos: Vec<Combo>,
+    /// 레인지에 적은 순서로, 그 콤보의 칸 번호.
+    slots: Vec<usize>,
 }
 
 impl Layout {
     pub(crate) fn new(oop: &[Combo], ip: &[Combo]) -> Layout {
-        let mut union: Vec<Combo> = oop.iter().chain(ip).copied().collect();
-        union.sort_unstable_by_key(|combo| combo.index());
-        union.dedup();
-        let slots = |range: &[Combo]| {
-            range
+        Layout([oop, ip].map(|range| {
+            let mut combos = range.to_vec();
+            combos.sort_unstable_by_key(|combo| combo.index());
+            let slots = range
                 .iter()
-                .map(|combo| {
-                    union
-                        .binary_search_by_key(&combo.index(), |c| c.index())
-                        .expect("합집합에는 두 레인지의 콤보가 모두 있다")
-                })
-                .collect()
-        };
-        let (oop, ip) = (slots(oop), slots(ip));
-        Layout { union, oop, ip }
+                .map(|&combo| slot_of(&combos, combo).expect("레인지에 있는 콤보다"))
+                .collect();
+            PlayerLayout { combos, slots }
+        }))
     }
 
-    /// 값 배열의 칸 순서로 적은 콤보들. 값 배열의 길이가 이것의 길이다.
-    pub(crate) fn union(&self) -> &[Combo] {
-        &self.union
+    /// `player`의 칸 순서로 적은 콤보들.
+    pub(crate) fn combos(&self, player: Player) -> &[Combo] {
+        &self.0[player.index()].combos
     }
 
+    /// 칸 순서인 `player`의 값 배열의 길이.
+    pub(crate) fn width(&self, player: Player) -> usize {
+        self.combos(player).len()
+    }
+
+    /// `board`에서 쓰는 `player`의 값 배열의 길이. 리버에서는 보드와 겹치는 콤보를 뺀다.
+    pub(crate) fn width_on(&self, board: CardSet, player: Player) -> usize {
+        let combos = self.combos(player).iter();
+        combos
+            .filter(|combo| board.len() < 5 || !combo.overlaps(board))
+            .count()
+    }
+
+    /// `player`의 레인지에 적은 순서로, 그 콤보의 칸 번호.
     pub(crate) fn slots(&self, player: Player) -> &[usize] {
-        match player {
-            Player::Oop => &self.oop,
-            Player::Ip => &self.ip,
-        }
+        &self.0[player.index()].slots
+    }
+
+    /// `player`의 레인지에서 `combo`의 칸. 레인지에 없으면 `None`이다.
+    pub(crate) fn slot(&self, player: Player, combo: Combo) -> Option<usize> {
+        slot_of(self.combos(player), combo)
     }
 }
 
-/// 액션마다 [`Layout`]의 콤보별 누적값을 한 행씩 이어 담은 표. 행의 길이가 플레이어마다
-/// 달라서, 처음 갱신할 때 0으로 채워 만든다.
-#[derive(Default)]
-pub(crate) struct ActionTable(Vec<f32>);
-
-impl ActionTable {
-    /// 액션 `action_count`개, 콤보 `combo_count`개의 행들. 아직 없으면 만든다.
-    pub(crate) fn rows_mut(
-        &mut self,
-        action_count: usize,
-        combo_count: usize,
-    ) -> impl Iterator<Item = &mut [f32]> {
-        if self.0.is_empty() {
-            self.0 = vec![0.0; action_count * combo_count];
-        }
-        self.0.chunks_exact_mut(combo_count)
-    }
-
-    /// 콤보마다 양수 값에 비례하는 액션 빈도를 구한다. 양수가 없으면 균등하게 나눈다.
-    ///
-    /// 결과는 길이 `width`인 값 배열을 액션 순서로 이어 붙인 것이고 `out`의 모든 칸에 쓴다.
-    /// `slots`는 저장한 콤보의 칸 번호이며 겹치지 않는다. 나머지 칸의 빈도는 0이다.
-    pub(crate) fn frequencies(
-        &self,
-        action_count: usize,
-        slots: &[usize],
-        width: usize,
-        out: &mut [f64],
-    ) {
-        debug_assert_eq!(out.len(), action_count * width);
-        let uniform = 1.0 / action_count as f64;
-        // 저장한 콤보가 모든 칸이면 아래에서 다 쓴다.
-        if slots.len() < width {
-            out.fill(0.0);
-        }
-        for (stored, &slot) in slots.iter().enumerate() {
-            let value = |action: usize| {
-                let index = action * slots.len() + stored;
-                f64::from(self.0.get(index).map_or(0.0, |v| v.max(0.0)))
-            };
-            let sum: f64 = (0..action_count).map(value).sum();
-            for (action, row) in out.chunks_exact_mut(width).enumerate() {
-                row[slot] = if sum > 0.0 {
-                    value(action) / sum
-                } else {
-                    uniform
-                };
-            }
-        }
-    }
+fn slot_of(combos: &[Combo], combo: Combo) -> Option<usize> {
+    combos
+        .binary_search_by_key(&combo.index(), |c| c.index())
+        .ok()
 }
 
-/// 게임 규칙으로 트리를 만들 때 노드 하나를 만드는 방법. 실제 트리([`Node`])와 크기만 세는
-/// [`TreeSize`]가 같은 규칙을 쓴다.
-pub(crate) trait TreeNode: Sized {
-    fn decision(player: Player, invested: f64, branches: Vec<(Action, Self)>) -> Self;
-    /// `runouts`의 카드 중 하나가 깔리는 지점. `child`는 대표 카드 하나 뒤의 트리를 만든다.
-    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> Self) -> Self;
-    fn terminal(terminal: Terminal) -> Self;
-}
-
-impl TreeNode for Node {
-    fn decision(player: Player, invested: f64, branches: Vec<(Action, Node)>) -> Node {
-        let (actions, children): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
-        Node::Decision(Decision {
-            player,
-            invested,
-            regrets: ActionTable::default(),
-            strategy_sum: ActionTable::default(),
-            actions,
-            children,
-        })
-    }
-
-    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> Node) -> Node {
-        Node::Chance(
-            runouts
-                .computed
-                .iter()
-                .map(|(_, after)| child(after))
-                .collect(),
-        )
-    }
-
-    fn terminal(terminal: Terminal) -> Node {
-        Node::Terminal(terminal)
-    }
-}
-
-/// 트리를 만들지 않고 센 크기. 깔리는 카드가 달라도 베팅 트리의 모양은 같아서, 뒤에 깔리는
-/// 카드의 구성이 같은 자식은 하나만 세고 그 수를 곱한다.
-#[derive(Default)]
-pub(crate) struct TreeSize {
-    pub(crate) nodes: u64,
-    pub(crate) decision_nodes: u64,
-    /// 플레이어별 결정 노드의 액션 수 합. OOP, IP 순이다.
-    actions: [u64; 2],
-}
-
-impl TreeSize {
-    fn add(&mut self, other: &TreeSize, times: u64) {
-        self.nodes += other.nodes * times;
-        self.decision_nodes += other.decision_nodes * times;
-        for (actions, other) in self.actions.iter_mut().zip(other.actions) {
-            *actions += other * times;
-        }
-    }
-
-    /// 이 크기의 [`Node`] 트리가 차지하는 바이트 수.
-    pub(crate) fn memory_bytes(&self, layout: &Layout) -> u64 {
-        // 액션마다 regret과 strategy 누적값 한 행씩이다.
-        let entries: u64 = [Player::Oop, Player::Ip]
-            .iter()
-            .zip(self.actions)
-            .map(|(&player, actions)| actions * layout.slots(player).len() as u64)
-            .sum();
-        let tables = entries * 2 * size_of::<f32>() as u64;
-        // 노드마다 따로 잡는 수~수십 KB 블록은 할당기가 더 큰 크기로 올려 준다. macOS에서 잰
-        // 최대 25%를 여유로 잡는다. Windows에서는 그만큼 넉넉한 예상이 된다.
-        let allocator_slack = tables / 4;
-        let actions = self.actions.iter().sum::<u64>() * size_of::<Action>() as u64;
-        self.nodes * size_of::<Node>() as u64 + actions + tables + allocator_slack
-    }
-}
-
-impl TreeNode for TreeSize {
-    fn decision(player: Player, _: f64, branches: Vec<(Action, TreeSize)>) -> TreeSize {
-        let mut actions = [0; 2];
-        actions[usize::from(player == Player::Ip)] = branches.len() as u64;
-        let mut size = TreeSize {
-            nodes: 1,
-            decision_nodes: 1,
-            actions,
-        };
-        for (_, child) in &branches {
-            size.add(child, 1);
-        }
-        size
-    }
-
-    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> TreeSize) -> TreeSize {
-        let mut shapes: Vec<(&Runouts, u64)> = Vec::new();
-        for (_, after) in &runouts.computed {
-            match shapes.iter_mut().find(|(shape, _)| shape.same_shape(after)) {
-                Some((_, count)) => *count += 1,
-                None => shapes.push((after, 1)),
-            }
-        }
-        let mut size = TreeSize {
-            nodes: 1,
-            ..TreeSize::default()
-        };
-        for (after, count) in shapes {
-            size.add(&child(after), count);
-        }
-        size
-    }
-
-    fn terminal(_: Terminal) -> TreeSize {
-        TreeSize {
-            nodes: 1,
-            ..TreeSize::default()
-        }
-    }
-}
-
-/// 게임 트리를 만든다. 보드가 3장이면 플랍부터, 4장이면 턴부터, 5장이면 리버만 만든다.
+/// 베팅 트리를 만든다. `board_len`이 3이면 플랍부터, 4면 턴부터, 5면 리버만 만든다.
 /// 칩은 모두 시작 팟 대비 비율이며 `stack`은 유효 스택이다. `previous_aggressor`는 첫 스트리트
-/// 바로 앞에서 마지막으로 벳·레이즈한 플레이어다. `runouts`는 `board`에서 앞으로 깔릴 카드의
-/// 구성이다.
-pub(crate) fn game_tree<T: TreeNode>(
+/// 바로 앞에서 마지막으로 벳·레이즈한 플레이어다.
+pub(crate) fn game_tree(
     tree: &BetTree,
     stack: f64,
-    board: CardSet,
+    board_len: usize,
     previous_aggressor: Option<Player>,
-    runouts: &Runouts,
-) -> T {
+) -> Street {
     let betting = Betting {
         tree,
-        board_len: board.len(),
+        board_len,
         pot: 1.0,
         stack,
         oop_may_bet_first: may_bet_first(tree, previous_aggressor),
-        runouts,
     };
-    betting.open(Player::Oop)
+    betting.street()
 }
 
 /// OOP가 스트리트를 벳으로 시작할 수 있는지. 앞 스트리트의 공격자가 IP일 때의 벳만 동크 벳이다.
@@ -400,8 +377,6 @@ struct Betting<'a> {
     /// 남은 유효 스택.
     stack: f64,
     oop_may_bet_first: bool,
-    /// 이 스트리트 뒤에 깔릴 카드의 구성.
-    runouts: &'a Runouts,
 }
 
 /// 벳을 받은 차례의 상황. `own`과 `theirs`는 이 스트리트에서 각자 건 칩이다.
@@ -420,11 +395,23 @@ impl Betting<'_> {
         (self.pot - 1.0) / 2.0 + own
     }
 
-    /// 아직 아무도 벳하지 않은 `player`의 차례.
-    fn open<T: TreeNode>(&self, player: Player) -> T {
+    fn street(&self) -> Street {
+        let mut next = Vec::new();
+        let root = if self.stack > 0.0 {
+            self.open(Player::Oop, &mut next)
+        } else {
+            // 올인했으면 남은 카드만 깔고 쇼다운한다.
+            self.close(0.0, None, &mut next)
+        };
+        Street::new(root, next)
+    }
+
+    /// 아직 아무도 벳하지 않은 `player`의 차례. `next`에는 찬스 노드마다 그 뒤의 스트리트를
+    /// 더한다.
+    fn open(&self, player: Player, next: &mut Vec<Street>) -> Node {
         let check = match player {
-            Player::Oop => self.open(Player::Ip),
-            Player::Ip => self.close(0.0, None),
+            Player::Oop => self.open(Player::Ip, next),
+            Player::Ip => self.close(0.0, None, next),
         };
         let sizes = match self.board_len {
             3 => &self.tree.flop,
@@ -441,51 +428,45 @@ impl Betting<'_> {
             BetSize::AllIn => (Action::AllIn, self.stack),
         });
         let mut branches = vec![(Action::Check, check)];
-        branches.extend(self.wagers(bets, 0.0, |amount| Facing {
+        let facing = |amount| Facing {
             player: player.opponent(),
             own: 0.0,
             theirs: amount,
             raises: 0,
-        }));
-        T::decision(player, self.invested(0.0), branches)
+        };
+        branches.extend(self.wagers(bets, 0.0, facing, next));
+        decision(player, self.invested(0.0), branches)
     }
 
     /// 두 플레이어가 `matched`씩 걸고 이 스트리트를 마친 뒤. `aggressor`는 이 스트리트에서
     /// 마지막으로 벳·레이즈한 플레이어다.
-    fn close<T: TreeNode>(&self, matched: f64, aggressor: Option<Player>) -> T {
+    fn close(&self, matched: f64, aggressor: Option<Player>, next: &mut Vec<Street>) -> Node {
         let pot = self.pot + 2.0 * matched;
         if self.board_len == 5 {
-            return showdown(pot);
+            return Node::Terminal(Terminal::Showdown { stake: pot / 2.0 });
         }
-        T::chance(self.runouts, |runouts| {
-            let next = Betting {
-                tree: self.tree,
-                board_len: self.board_len + 1,
-                pot,
-                stack: self.stack - matched,
-                oop_may_bet_first: may_bet_first(self.tree, aggressor),
-                runouts,
-            };
-            if next.stack > 0.0 {
-                next.open(Player::Oop)
-            } else {
-                // 올인했으면 남은 카드만 깔고 쇼다운한다.
-                next.close(0.0, None)
-            }
-        })
+        let after = Betting {
+            tree: self.tree,
+            board_len: self.board_len + 1,
+            pot,
+            stack: self.stack - matched,
+            oop_may_bet_first: may_bet_first(self.tree, aggressor),
+        };
+        next.push(after.street());
+        Node::Chance(next.len() - 1)
     }
 
     /// 벳이나 레이즈를 받은 차례.
-    fn facing<T: TreeNode>(&self, at: Facing) -> T {
+    fn facing(&self, at: Facing, next: &mut Vec<Street>) -> Node {
         let fold = Terminal::Fold {
             folder: at.player,
             stake: self.pot / 2.0 + at.own,
         };
         let mut branches = vec![
-            (Action::Fold, T::terminal(fold)),
+            (Action::Fold, Node::Terminal(fold)),
             (
                 Action::Call,
-                self.close(at.theirs, Some(at.player.opponent())),
+                self.close(at.theirs, Some(at.player.opponent()), next),
             ),
         ];
         if at.raises < self.tree.raise_cap && at.theirs < self.stack {
@@ -494,25 +475,27 @@ impl Betting<'_> {
                 .raise_sizes
                 .iter()
                 .map(|&multiple| (Action::Raise(multiple), multiple * at.theirs));
-            branches.extend(self.wagers(raises, at.theirs, |amount| Facing {
+            let facing = |amount| Facing {
                 player: at.player.opponent(),
                 own: at.theirs,
                 theirs: amount,
                 raises: at.raises + 1,
-            }));
+            };
+            branches.extend(self.wagers(raises, at.theirs, facing, next));
         }
-        T::decision(at.player, self.invested(at.own), branches)
+        decision(at.player, self.invested(at.own), branches)
     }
 
     /// 벳·레이즈 후보마다의 가지. `amounts`는 거는 쪽이 이 스트리트에서 걸게 되는 총액이고,
     /// `called`는 상대가 이미 건 칩, `facing`은 총액을 받아 그 벳을 받는 쪽의 상황을 만든다.
     /// 스택을 넘거나 올인 전환 기준에 걸리면 올인이 되고, 액수가 같은 가지는 하나만 남긴다.
-    fn wagers<T: TreeNode>(
+    fn wagers(
         &self,
         amounts: impl Iterator<Item = (Action, f64)>,
         called: f64,
         facing: impl Fn(f64) -> Facing,
-    ) -> Vec<(Action, T)> {
+        next: &mut Vec<Street>,
+    ) -> Vec<(Action, Node)> {
         let mut used = Vec::new();
         let mut branches = Vec::new();
         for (action, amount) in amounts {
@@ -526,14 +509,21 @@ impl Betting<'_> {
             };
             if !used.contains(&amount) {
                 used.push(amount);
-                branches.push((action, self.facing(facing(amount))));
+                branches.push((action, self.facing(facing(amount), next)));
             }
         }
         branches
     }
 }
 
-/// 팟이 `pot`인 쇼다운.
-fn showdown<T: TreeNode>(pot: f64) -> T {
-    T::terminal(Terminal::Showdown { stake: pot / 2.0 })
+fn decision(player: Player, invested: f64, branches: Vec<(Action, Node)>) -> Node {
+    let (actions, children) = branches.into_iter().unzip();
+    Node::Decision(Decision {
+        player,
+        invested,
+        actions,
+        children,
+        // 스트리트가 다 만들어진 뒤에 `place`가 정한다.
+        rows: 0..0,
+    })
 }

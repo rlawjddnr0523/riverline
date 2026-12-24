@@ -2,9 +2,8 @@
 
 use crate::card::{Card, CardSet};
 use crate::solution::{PathError, street_after};
-use crate::spot::{Player, Spot, SpotConfig, SpotError};
-use crate::symmetry::Runouts;
-use crate::tree::{Action, Terminal, TreeNode, game_tree};
+use crate::spot::{Spot, SpotConfig, SpotError};
+use crate::tree::{Node, Street};
 
 /// 스팟을 풀지 않고, 푼 뒤에 [`Solution::node_at`](crate::Solution::node_at)이 `path`를 받아들일지
 /// 확인한다. 받아들이지 않을 경로면 `node_at`과 같은 [`PathError`]를 돌려준다. 바깥 오류는 설정이
@@ -14,58 +13,17 @@ pub fn check_node_path(
     path: &str,
 ) -> Result<Result<(), PathError>, SpotError> {
     let spot = Spot::new(config)?;
-    let layout = spot.layout();
-    let runouts = spot.runouts(&layout);
-    let root: Shape = game_tree(
-        &spot.bet_tree,
-        spot.stack,
-        spot.board,
-        spot.previous_aggressor,
-        &runouts,
-    );
-    Ok(walk(&root, spot.board, path))
+    Ok(walk(&spot.game_tree(), spot.board, path))
 }
 
-/// 베팅 트리의 모양. 어느 카드가 깔려도 모양이 같아서 찬스 지점의 자식은 하나만 둔다.
-enum Shape {
-    Decision(Vec<(Action, Shape)>),
-    Chance(Box<Shape>),
-    Terminal,
-}
-
-impl Shape {
-    fn has_decision(&self) -> bool {
-        match self {
-            Shape::Decision(_) => true,
-            Shape::Chance(child) => child.has_decision(),
-            Shape::Terminal => false,
-        }
-    }
-}
-
-impl TreeNode for Shape {
-    fn decision(_: Player, _: f64, branches: Vec<(Action, Shape)>) -> Shape {
-        Shape::Decision(branches)
-    }
-
-    fn chance(runouts: &Runouts, child: impl Fn(&Runouts) -> Shape) -> Shape {
-        let (_, after) = &runouts.computed[0];
-        Shape::Chance(Box::new(child(after)))
-    }
-
-    fn terminal(_: Terminal) -> Shape {
-        Shape::Terminal
-    }
-}
-
-/// `cards`가 깔린 루트에서 `path`를 따라간다. 규칙은 `Solution::node_at`과 같다.
-fn walk(root: &Shape, mut cards: CardSet, path: &str) -> Result<(), PathError> {
-    let mut node = root;
+/// `cards`가 깔린 `street`에서 `path`를 따라간다. 규칙은 `Solution::node_at`과 같다.
+fn walk(mut street: &Street, mut cards: CardSet, path: &str) -> Result<(), PathError> {
+    let mut node = &street.root;
     let mut step = 0;
     for found in path.split('/').filter(|_| !path.is_empty()) {
         step += 1;
         match node {
-            Shape::Chance(child) => {
+            Node::Chance(index) => {
                 let card = found
                     .strip_prefix(street_after(cards))
                     .and_then(|card| card.strip_prefix(':'))
@@ -77,20 +35,22 @@ fn walk(root: &Shape, mut cards: CardSet, path: &str) -> Result<(), PathError> {
                         found: found.to_string(),
                     })?;
                 cards.insert(card);
-                node = child;
+                street = street.next(*index);
+                node = &street.root;
             }
-            Shape::Decision(branches) => {
-                node = branches
+            Node::Decision(decision) => {
+                let actions = &decision.actions;
+                let index = actions
                     .iter()
-                    .find(|(action, _)| action.to_string() == found)
-                    .map(|(_, child)| child)
+                    .position(|action| action.to_string() == found)
                     .ok_or_else(|| PathError::UnknownAction {
                         step,
                         found: found.to_string(),
-                        available: branches.iter().map(|&(action, _)| action).collect(),
+                        available: actions.clone(),
                     })?;
+                node = &decision.children[index];
             }
-            Shape::Terminal => {
+            Node::Terminal(_) => {
                 return Err(PathError::UnknownAction {
                     step,
                     found: found.to_string(),
@@ -100,20 +60,20 @@ fn walk(root: &Shape, mut cards: CardSet, path: &str) -> Result<(), PathError> {
         }
     }
     match node {
-        Shape::Decision(_) => Ok(()),
-        Shape::Chance(_) if !node.has_decision() => Err(PathError::HandOver { step }),
-        Shape::Chance(_) => Err(PathError::AwaitingCard {
+        Node::Decision(_) => Ok(()),
+        Node::Chance(_) if !street.has_decision(node) => Err(PathError::HandOver { step }),
+        Node::Chance(_) => Err(PathError::AwaitingCard {
             step,
             street: street_after(cards),
         }),
-        Shape::Terminal => Err(PathError::HandOver { step }),
+        Node::Terminal(_) => Err(PathError::HandOver { step }),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BetTree, parse_cards, solve};
+    use crate::{BetTree, Player, parse_cards, solve};
 
     /// 검사가 `node_at`과 어긋나지 않는지, 결정 노드에서 갈 수 있는 모든 경로와 거기에 잘못된
     /// 단계를 붙인 경로로 비교한다.

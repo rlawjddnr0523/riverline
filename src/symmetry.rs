@@ -12,6 +12,8 @@ use std::sync::Arc;
 use crate::board::unseen;
 use crate::card::{Card, CardSet};
 use crate::combo::Combo;
+use crate::spot::Player;
+use crate::tree::Layout;
 
 /// 수트 순열. 수트 `s`를 `self.0[s]`로 바꾼다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,8 +58,15 @@ impl Suits {
 pub(crate) struct Mirror {
     /// 다른 카드를 대표 카드로 바꾸는 수트 순열. 보드와 두 레인지는 그대로 둔다.
     pub(crate) suits: Suits,
-    /// 값 배열의 칸마다, 그 콤보의 수트를 `suits`로 바꾼 콤보의 칸.
-    pub(crate) slots: Vec<usize>,
+    /// 플레이어마다, 값 배열의 칸마다, 그 콤보의 수트를 `suits`로 바꾼 콤보의 칸.
+    slots: [Vec<usize>; 2],
+}
+
+impl Mirror {
+    /// `player`의 값 배열의 칸마다, 그 콤보의 수트를 `suits`로 바꾼 콤보의 칸.
+    pub(crate) fn slots(&self, player: Player) -> &[usize] {
+        &self.slots[player.index()]
+    }
 }
 
 /// 다음에 깔릴 수 있는 카드 하나를 어떻게 계산하는지.
@@ -69,8 +78,27 @@ pub(crate) struct Deal {
     pub(crate) mirror: Option<Arc<Mirror>>,
 }
 
+/// 같은 수의 카드가 더 깔린 대표 보드들.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Boards {
+    pub(crate) count: usize,
+    /// 플레이어마다, 이 보드들에서 쓰는 값 배열의 길이를 모두 더한 것.
+    pub(crate) widths: [usize; 2],
+}
+
+impl Boards {
+    fn add(&mut self, other: Boards) {
+        self.count += other.count;
+        for (width, other) in self.widths.iter_mut().zip(other.widths) {
+            *width += other;
+        }
+    }
+}
+
 /// 앞으로 깔릴 카드들의 구성. 트리와 보드는 여기의 대표 카드만 만든다.
 pub(crate) struct Runouts {
+    /// 플레이어마다, 이 보드에서 쓰는 값 배열의 길이.
+    widths: [usize; 2],
     /// 다음 카드마다 하나씩, [`unseen`] 순서다. 리버 보드면 비어 있다.
     pub(crate) deals: Vec<Deal>,
     /// 대표 카드와 그 뒤의 구성. 카드 인덱스 순이다.
@@ -78,9 +106,8 @@ pub(crate) struct Runouts {
 }
 
 impl Runouts {
-    /// `board`는 루트의 보드, `union`은 값 배열의 칸 순서로 적은 콤보들이고, `ranges`는 보드와
-    /// 겹치는 콤보를 뺀 두 레인지다.
-    pub(crate) fn new(board: CardSet, union: &[Combo], ranges: [&[(Combo, f32)]; 2]) -> Runouts {
+    /// `board`는 루트의 보드이고, `ranges`는 보드와 겹치는 콤보를 뺀 두 레인지다.
+    pub(crate) fn new(board: CardSet, layout: &Layout, ranges: [&[(Combo, f32)]; 2]) -> Runouts {
         let weights = ranges.map(|range| {
             let mut weights = vec![0.0; Combo::COUNT];
             for &(combo, weight) in range {
@@ -98,23 +125,23 @@ impl Runouts {
                     })
             })
             .map(|suits| {
-                let slots = union
-                    .iter()
-                    .map(|&combo| {
-                        union
-                            .binary_search_by_key(&suits.combo(combo).index(), |c| c.index())
-                            .expect("레인지를 그대로 두는 순열은 합집합도 그대로 둔다")
-                    })
-                    .collect();
+                let slots = [Player::Oop, Player::Ip].map(|player| {
+                    let moved = |&combo| layout.slot(player, suits.combo(combo));
+                    let slots = layout.combos(player).iter().map(moved);
+                    slots
+                        .collect::<Option<_>>()
+                        .expect("이 순열은 레인지의 콤보를 레인지의 콤보로 옮긴다")
+                });
                 Arc::new(Mirror { suits, slots })
             })
             .collect();
-        Runouts::after(board, &group)
+        Runouts::after(board, layout, &group)
     }
 
     /// `group`은 `board`까지 깔린 카드와 두 레인지를 그대로 두는 순열 전체다.
-    fn after(board: CardSet, group: &[Arc<Mirror>]) -> Runouts {
+    fn after(board: CardSet, layout: &Layout, group: &[Arc<Mirror>]) -> Runouts {
         let mut runouts = Runouts {
+            widths: [Player::Oop, Player::Ip].map(|player| layout.width_on(board, player)),
             deals: Vec::new(),
             computed: Vec::new(),
         };
@@ -142,7 +169,7 @@ impl Runouts {
                     .collect();
                 runouts
                     .computed
-                    .push((card, Runouts::after(next, &keeps_card)));
+                    .push((card, Runouts::after(next, layout, &keeps_card)));
             } else {
                 let computed = runouts
                     .computed
@@ -157,13 +184,18 @@ impl Runouts {
         runouts
     }
 
-    /// 대표 카드의 수가 모든 깊이에서 같은지. 그러면 그 뒤의 트리 크기가 같다.
-    pub(crate) fn same_shape(&self, other: &Runouts) -> bool {
-        self.computed.len() == other.computed.len()
-            && self
-                .computed
-                .iter()
-                .zip(&other.computed)
-                .all(|((_, a), (_, b))| a.same_shape(b))
+    /// 더 깔린 카드의 수마다, 그만큼 깔린 대표 보드들. 0장은 이 보드 자신 하나다.
+    pub(crate) fn boards(&self) -> [Boards; 3] {
+        let own = Boards {
+            count: 1,
+            widths: self.widths,
+        };
+        let mut boards = [own, Boards::default(), Boards::default()];
+        for (_, next) in &self.computed {
+            let [next, after, _] = next.boards();
+            boards[1].add(next);
+            boards[2].add(after);
+        }
+        boards
     }
 }

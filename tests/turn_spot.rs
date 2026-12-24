@@ -384,12 +384,43 @@ fn exploitability_matches_pairwise_enumeration_over_every_river() {
 
 #[test]
 fn turn_spot_converges_to_the_target_exploitability() {
+    // 스택 60은 턴 벳이 바로 올인이라 콜 뒤 리버에 결정이 없고, 200은 리버 벳이 올인이다.
+    for effective_stack in [60.0, 200.0, 500.0] {
+        let spot = SpotConfig {
+            effective_stack,
+            target_exploitability: 0.005,
+            max_iterations: 2_000,
+            ..blocker_spot()
+        };
+        let solution = solve(&spot).unwrap();
+        assert!(solution.exploitability() <= 0.005, "스택 {effective_stack}");
+        assert!(solution.iterations() < 2_000, "스택 {effective_stack}");
+    }
+}
+
+/// 콤보가 하나뿐인 OOP 레인지는 리버에 그 카드가 깔리면 통째로 사라진다.
+#[test]
+fn a_river_card_may_block_a_whole_range() {
     let spot = SpotConfig {
-        target_exploitability: 0.005,
-        max_iterations: 2_000,
+        oop_range: "AsQd".parse().unwrap(),
+        ip_range: "JsJd,8h8d".parse().unwrap(),
         ..blocker_spot()
     };
     let solution = solve(&spot).unwrap();
-    assert!(solution.exploitability() <= 0.005);
-    assert!(solution.iterations() < 2_000);
+    let expected = Enumeration {
+        spot: &spot,
+        solution: &solution,
+    }
+    .exploitability();
+    assert!((solution.exploitability() - expected).abs() < 1e-6);
+
+    let blocked = solution.node_at("check/check/river:As").unwrap();
+    assert!(blocked.combos.is_empty());
+    assert_eq!(blocked.average_frequencies, [0.0, 0.0]);
+    // 맞붙을 상대가 없으므로 IP의 EV와 에퀴티도 정해지지 않는다.
+    let alone = solution.node_at("check/check/river:As/check").unwrap();
+    assert_eq!(alone.combos.len(), 2);
+    for combo in &alone.combos {
+        assert_eq!((combo.ev, combo.equity), (None, None));
+    }
 }

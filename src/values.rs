@@ -1,13 +1,15 @@
 //! 콤보마다 값 하나를 담는 배열과 원소별 연산.
 //!
-//! 배열의 칸은 두 레인지의 합집합에 든 콤보이고, 칸 번호는 [`Layout`](crate::tree::Layout)이
-//! 정한다. 길이는 스팟마다 다르며 한 번의 풀이 안에서는 모두 같다.
+//! 배열의 칸은 한 플레이어의 레인지에 든 콤보이고, 칸 번호는 [`Layout`](crate::tree::Layout)이
+//! 정한다. 리버 안에서는 칸 순서 대신 [`Board`](crate::board::Board)의 보드 순서를 쓴다. 길이는
+//! 스팟과 플레이어마다 다르다.
 
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 
 use rayon::prelude::*;
 
+use crate::spot::Player;
 use crate::symmetry::Deal;
 
 thread_local! {
@@ -103,8 +105,8 @@ pub(crate) fn reach_after_deal(opponent_reach: &[f64], card_count: usize, out: &
     }
 }
 
-/// 대표 카드의 값을 병렬로 구한 뒤, 깔릴 수 있는 카드 전부의 값을 `out`에 합한다. 더하는 순서는
-/// 카드 순서로 고정해서, 스레드 수나 실행 순서가 달라도 결과가 비트 단위로 같다.
+/// 대표 카드의 값을 병렬로 구한 뒤, 깔릴 수 있는 카드 전부의 `hero`의 값을 `out`에 합한다.
+/// 더하는 순서는 카드 순서로 고정해서, 스레드 수나 실행 순서가 달라도 결과가 비트 단위로 같다.
 ///
 /// `computed`는 대표 카드 순서다. `value`는 받은 배열의 모든 칸을 써야 한다. 들어 있는 값은
 /// 정해져 있지 않다.
@@ -112,6 +114,7 @@ pub(crate) fn sum_in_parallel<T: Send>(
     computed: impl IndexedParallelIterator<Item = T>,
     value: impl Fn(T, &mut [f64]) + Sync,
     deals: &[Deal],
+    hero: Player,
     out: &mut [f64],
 ) {
     let len = out.len();
@@ -119,12 +122,12 @@ pub(crate) fn sum_in_parallel<T: Send>(
     computed
         .zip(per_computed.par_chunks_exact_mut(len))
         .for_each(|(card, values)| value(card, values));
-    add_deals(&per_computed, deals, out);
+    add_deals(&per_computed, deals, hero, out);
 }
 
-/// 깔릴 수 있는 카드 전부의 값을 `out`에 합한다. `per_computed`는 대표 카드마다의 값을 순서대로
-/// 이어 붙인 것이다. 대표가 아닌 카드의 값은 대표의 값을 콤보 칸을 바꿔 끼워 얻는다.
-pub(crate) fn add_deals(per_computed: &[f64], deals: &[Deal], out: &mut [f64]) {
+/// 깔릴 수 있는 카드 전부의 `hero`의 값을 `out`에 합한다. `per_computed`는 대표 카드마다의 값을
+/// 순서대로 이어 붙인 것이다. 대표가 아닌 카드의 값은 대표의 값을 콤보 칸을 바꿔 끼워 얻는다.
+pub(crate) fn add_deals(per_computed: &[f64], deals: &[Deal], hero: Player, out: &mut [f64]) {
     let len = out.len();
     out.fill(0.0);
     for deal in deals {
@@ -132,7 +135,7 @@ pub(crate) fn add_deals(per_computed: &[f64], deals: &[Deal], out: &mut [f64]) {
         match &deal.mirror {
             None => add(out, values),
             Some(mirror) => {
-                for (out, &from) in out.iter_mut().zip(&mirror.slots) {
+                for (out, &from) in out.iter_mut().zip(mirror.slots(hero)) {
                     *out += values[from];
                 }
             }
