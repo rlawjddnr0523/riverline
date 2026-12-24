@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>플랍 이후 전략 시제품</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f21; --muted: #62666b; --line: #dcdad3;
+  --fold: #a9b4c0; --passive: #2f8f6b; --raise: #d9822b; --allin: #b3322e; --focus: #1f5fbf;
+  --cell-ink: #14161a; --out: #ebe9e3; --big: #c25a26;
+  --heart: #b3322e; --diamond: #1f5fbf; --club: #22724f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181b; --panel: #1f2226; --ink: #eceae4; --muted: #a2a6ab; --line: #34383d;
+    --fold: #5b6672; --passive: #2c8161; --raise: #b96c20; --allin: #a53430; --focus: #7fb0ff;
+    --cell-ink: #ffffff; --out: #25282c; --big: #a5481d;
+    --heart: #ef8078; --diamond: #7fb0ff; --club: #6cc59b;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.55 "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+}
+main { max-width: 1120px; margin: 0 auto; padding: 24px 20px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.about { color: var(--muted); }
+.board { display: flex; gap: 6px; margin-bottom: 12px; align-items: center; }
+.card {
+  display: inline-grid; place-items: center; width: 44px; height: 58px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); font-weight: 700; font-size: 17px; line-height: 1.1; text-align: center;
+}
+.card.none { border-style: dashed; color: var(--muted); font-weight: 400; }
+.s { color: var(--ink); } .h { color: var(--heart); } .d { color: var(--diamond); } .c { color: var(--club); }
+.board p { margin: 0 0 0 10px; }
+.path { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.path button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 12px; }
+.path button:disabled { border-color: var(--ink); font-weight: 700; cursor: default; }
+.path span { color: var(--muted); }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 20px; align-items: start; }
+.question { margin: 0 0 10px; }
+.matrix { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 2px; }
+.cell { position: relative; aspect-ratio: 1; border: 0; padding: 0; background: var(--out); overflow: hidden; border-radius: 3px; }
+.cell .bars { position: absolute; left: 0; right: 0; bottom: 0; display: flex; }
+.cell .name { position: absolute; left: 4px; top: 2px; font-size: 12px; font-weight: 600; color: var(--cell-ink); }
+.cell.empty { cursor: default; }
+.cell.empty .name { color: var(--muted); font-weight: 400; }
+.cell[aria-pressed="true"] { outline: 3px solid var(--focus); outline-offset: 0; z-index: 1; }
+.fold { background: var(--fold); } .passive { background: var(--passive); }
+.raise { background: var(--raise); } .big { background: var(--big); } .allin { background: var(--allin); }
+.deck { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 4px; }
+.deck .card { width: auto; height: auto; aspect-ratio: 3 / 4; font-size: 15px; }
+.deck button.card:hover { border-color: var(--ink); }
+.deck .off { opacity: 0.28; }
+aside { display: grid; gap: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.action { display: grid; grid-template-columns: 14px 1fr auto; gap: 4px 10px; align-items: center; padding: 6px 0; width: 100%;
+  background: none; border: 0; border-top: 1px solid var(--line); text-align: left; }
+.action:first-of-type { border-top: 0; }
+.action .dot { width: 14px; height: 14px; border-radius: 3px; }
+.action .next { grid-column: 2 / 4; color: var(--muted); font-size: 13px; }
+.action b, td { font-variant-numeric: tabular-nums; }
+button.action:hover .label { text-decoration: underline; }
+.scroll { max-height: 380px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 4px 0 4px 8px; border-top: 1px solid var(--line); text-align: right; font-weight: 400; white-space: nowrap; }
+thead th { border-top: 0; color: var(--muted); font-size: 13px; vertical-align: bottom; }
+th:first-child { text-align: left; padding-left: 0; font-weight: 600; }
+td small { display: block; color: var(--muted); font-size: 12px; }
+td.best { font-weight: 700; }
+.note, .legend { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .cell .name { font-size: 10px; left: 2px; top: 1px; }
+  .deck { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  main { padding: 16px 10px 40px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>플랍 이후 전략</h1><span class="about" id="about"></span></header>
+  <div class="board" id="board"></div>
+  <nav class="path" id="path" aria-label="지금까지의 행동"></nav>
+  <div class="layout">
+    <section>
+      <p class="question" id="question"></p>
+      <div id="main"></div>
+    </section>
+    <aside id="side">
+      <section class="panel"><h2>전체 비율</h2><div id="actions"></div></section>
+      <section class="panel"><h2 id="handTitle"></h2><div id="hand"></div></section>
+    </aside>
+  </div>
+</main>
+<script src="data.js"></script>
+<script>
+"use strict";
+const RANKS = "AKQJT98765432";
+const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
+/** 두 행동의 손익 차이가 이보다 작으면 어느 쪽이든 비슷하다고 알린다. 풀이의 오차가 이 정도다. */
+const SIMILAR_BB = 0.03;
+/** 가장 자주 오는 패와 비교해 이보다 드물면 빈 칸으로 둔다. */
+const EMPTY_SHARE = 0.01;
+const spot = window.SPOT;
+const state = { path: "", hand: null };
+const $ = (id) => document.getElementById(id);
+const join = (path, step) => (path ? path + "/" + step : step);
+const bb = (value) => `${Number(value.toFixed(1))}bb`;
+const percent = (value) => (value > 0 && value < 0.01 ? "1% 미만" : Math.round(100 * value) + "%");
+const signed = (value) => (value < -0.004 ? "−" : "") + Math.abs(value).toFixed(2);
+
+function element(tag, className, text) {
+  const made = document.createElement(tag);
+  if (className) made.className = className;
+  if (text !== undefined) made.textContent = text;
+  return made;
+}
+
+/** 경로를 따라가며 보드, 팟, 남은 칩을 구한다. */
+function follow(path) {
+  const at = { board: [...spot.board], pot: spot.pot, stack: spot.stack, bets: [0, 0] };
+  let before = "";
+  for (const step of path ? path.split("/") : []) {
+    if (step.includes(":")) {
+      at.pot += 2 * at.bets[0];
+      at.stack -= at.bets[0];
+      at.bets = [0, 0];
+      at.board.push(step.split(":")[1]);
+    } else {
+      const player = spot.nodes[before].p;
+      at.bets[player] = betAfter(at, player, step);
+    }
+    before = join(before, step);
+  }
+  return at;
+}
+
+/** `player`가 `action`을 한 뒤에 이번 스트리트에서 낸 칩의 합. */
+function betAfter(at, player, action) {
+  const theirs = at.bets[1 - player];
+  if (action === "call") return theirs;
+  if (action === "allin") return at.stack;
+  if (action.startsWith("bet")) return (at.pot * Number(action.slice(3))) / 100;
+  if (action.startsWith("raise")) return theirs * Number(action.slice(5));
+  return at.bets[player];
+}
+
+function kind(action) {
+  if (action === "fold") return "fold";
+  if (action === "allin") return "allin";
+  if (action.startsWith("raise")) return "raise";
+  if (action.startsWith("bet")) return Number(action.slice(3)) > 60 ? "big" : "raise";
+  return "passive";
+}
+
+function label(at, player, action) {
+  const names = { fold: "폴드", check: "체크", call: "콜", allin: `올인 ${bb(at.stack)}` };
+  if (names[action]) return names[action];
+  const size = bb(betAfter(at, player, action));
+  return action.startsWith("bet") ? `벳 ${size}` : `${size}로 레이즈`;
+}
+
+function meaning(at, player, action) {
+  if (action === "fold") return "패를 버립니다";
+  if (action === "check") return "칩을 더 걸지 않고 넘깁니다";
+  if (action === "call") return `${bb(at.bets[1 - player] - at.bets[player])}를 더 내고 맞춥니다`;
+  if (action === "allin") return "남은 칩을 전부 겁니다";
+  if (action.startsWith("bet")) return `팟의 ${action.slice(3)}%를 겁니다`;
+  return "상대가 건 것보다 더 겁니다";
+}
+
+function next(path, action) {
+  const to = join(path, action);
+  if (spot.nodes[to]) return { path: to, text: "누르면 상대의 대답을 봅니다" };
+  if (spot.cards[to]) return { path: to, text: "누르면 다음 카드를 고릅니다" };
+  if (action === "fold") return { text: "여기서 판이 끝납니다" };
+  if (follow(to).board.length === 5) return { text: "패를 공개하고 승부합니다" };
+  return { text: to in spot.over ? "카드를 끝까지 깔고 승부합니다" : "시제품에는 이 뒤가 들어 있지 않습니다" };
+}
+
+function card(name, tag = "span") {
+  const made = element(tag, `card ${name[1]}`, `${name[0]}${SUITS[name[1]]}`);
+  made.setAttribute("aria-label", name);
+  return made;
+}
+
+const className = (combo) => {
+  const [a, b] = [combo[0], combo[2]];
+  const [high, low] = RANKS.indexOf(a) <= RANKS.indexOf(b) ? [a, b] : [b, a];
+  return high + low + (high === low ? "" : combo[1] === combo[3] ? "s" : "o");
+};
+
+/** 노드의 콤보를 시작 패 종류마다 모은다. */
+function classes(node) {
+  const found = {};
+  for (const [combo, [reach, frequencies, evs, equity]] of Object.entries(node.c)) {
+    const group = (found[className(combo)] ??= { reach: 0, combos: [], frequencies: node.a.map(() => 0) });
+    group.reach += reach;
+    group.combos.push({ combo, reach, frequencies, evs, equity });
+    frequencies.forEach((frequency, index) => { group.frequencies[index] += reach * frequency; });
+  }
+  for (const group of Object.values(found)) {
+    if (group.reach > 0) group.frequencies = group.frequencies.map((sum) => sum / group.reach);
+    group.share = group.reach / group.combos.length;
+    group.combos.sort((a, b) => b.reach - a.reach);
+  }
+  return found;
+}
+
+function go(path) {
+  state.path = path;
+  render();
+}
+
+function render() {
+  const at = follow(state.path);
+  $("about").textContent = `${spot.title}. 처음 팟 ${bb(spot.pot)}, 처음에 남은 칩 ${bb(spot.stack)}`;
+  renderBoard(at);
+  renderPath();
+  const cards = spot.cards[state.path];
+  $("side").hidden = Boolean(cards);
+  if (cards) return renderDeck(at, cards);
+  const node = spot.nodes[state.path];
+  const groups = classes(node);
+  if (Object.keys(groups).length === 0) {
+    $("side").hidden = true;
+    $("question").textContent = `${spot.players[node.p]}는 이 전략으로는 여기까지 오지 않습니다.`;
+    return $("main").replaceChildren();
+  }
+  const most = Math.max(...Object.values(groups).map((group) => group.share));
+  const visible = (name) => groups[name] && most > 0 && groups[name].share / most >= EMPTY_SHARE;
+  if (!visible(state.hand)) {
+    state.hand = Object.keys(groups).filter(visible).sort((a, b) => groups[b].reach - groups[a].reach)[0];
+  }
+  const facing = at.bets[1 - node.p] - at.bets[node.p];
+  $("question").textContent = `${spot.players[node.p]}의 차례입니다. `
+    + (node.a.length === 1 ? "여기서는 언제나 체크합니다." : facing > 0 ? `상대가 ${bb(facing)}를 더 걸었습니다. 어떤 패로 무엇을 할까요?` : "먼저 걸지, 체크할지 고릅니다.");
+  renderMatrix(at, node, groups, most, visible);
+  renderActions(at, node);
+  renderHand(at, node, groups[state.hand]);
+}
+
+function renderBoard(at) {
+  const cards = at.board.map((name) => card(name));
+  for (let i = cards.length; i < 5; i++) cards.push(element("span", "card none", i === 3 ? "턴" : "리버"));
+  $("board").replaceChildren(...cards, element("p", "", `팟 ${bb(at.pot + at.bets[0] + at.bets[1])}`));
+}
+
+function renderPath() {
+  const parts = [];
+  const add = (text, path) => {
+    const button = element("button", "", text);
+    button.type = "button";
+    button.disabled = path === state.path;
+    button.onclick = () => go(path);
+    if (parts.length) parts.push(element("span", "", "→"));
+    parts.push(button);
+  };
+  add("플랍", "");
+  let path = "";
+  for (const step of state.path ? state.path.split("/") : []) {
+    const at = follow(path);
+    const to = join(path, step);
+    if (step.includes(":")) {
+      const [street, name] = step.split(":");
+      add(`${street === "turn" ? "턴" : "리버"} ${name[0]}${SUITS[name[1]]}`, to);
+    } else {
+      const player = spot.nodes[path].p;
+      add(`${spot.players[player]} ${label(at, player, step)}`, to);
+    }
+    path = to;
+  }
+  $("path").replaceChildren(...parts);
+}
+
+function renderDeck(at, cards) {
+  $("question").textContent = `${at.board.length === 3 ? "턴" : "리버"} 카드를 고르세요. 시제품에는 밝은 카드만 들어 있습니다.`;
+  const deck = element("div", "deck");
+  const step = at.board.length === 3 ? "turn" : "river";
+  for (const suit of Object.keys(SUITS)) {
+    for (const rank of RANKS) {
+      const name = rank + suit;
+      const open = cards.includes(name);
+      const made = card(name, open ? "button" : "span");
+      if (open) {
+        made.type = "button";
+        made.onclick = () => go(join(state.path, `${step}:${name}`));
+      } else {
+        made.classList.add("off");
+      }
+      deck.append(made);
+    }
+  }
+  $("main").replaceChildren(deck);
+}
+
+function renderMatrix(at, node, groups, most, visible) {
+  const matrix = element("div", "matrix");
+  for (let row = 0; row < 13; row++) {
+    for (let column = 0; column < 13; column++) {
+      const [high, low] = [RANKS[Math.min(row, column)], RANKS[Math.max(row, column)]];
+      const name = high + low + (row === column ? "" : column > row ? "s" : "o");
+      const shown = visible(name);
+      const cell = element(shown ? "button" : "div", shown ? "cell" : "cell empty");
+      if (shown) {
+        const group = groups[name];
+        cell.type = "button";
+        cell.setAttribute("aria-pressed", name === state.hand);
+        const summary = node.a.map((action, index) => [label(at, node.p, action), group.frequencies[index]])
+          .filter(([, frequency]) => frequency >= 0.005)
+          .map(([text, frequency]) => `${text} ${percent(frequency)}`);
+        cell.title = `${name}: ${summary.join(", ")}`;
+        cell.setAttribute("aria-label", cell.title);
+        const bars = element("div", "bars");
+        bars.style.height = `${(100 * group.share) / most}%`;
+        node.a.forEach((action, index) => {
+          const bar = element("div", kind(action));
+          bar.style.width = `${100 * group.frequencies[index]}%`;
+          bars.append(bar);
+        });
+        cell.append(bars);
+        cell.onclick = () => { state.hand = name; render(); };
+      }
+      cell.append(element("span", "name", name));
+      matrix.append(cell);
+    }
+  }
+  $("main").replaceChildren(matrix, element("p", "legend",
+    "칸 하나가 시작 패 한 종류입니다. 색의 너비가 그 행동을 하는 비율이고, 칸이 낮게 차 있으면 여기까지 오는 일이 드문 패입니다. 빈 칸은 이 사람이 들고 있지 않은 패입니다."));
+}
+
+function renderActions(at, node) {
+  $("actions").replaceChildren(...node.a.map((action, index) => {
+    const to = next(state.path, action);
+    const row = element(to.path ? "button" : "div", "action");
+    if (to.path) {
+      row.type = "button";
+      row.onclick = () => go(to.path);
+    }
+    row.append(
+      element("span", `dot ${kind(action)}`),
+      element("span", "label", label(at, node.p, action)),
+      element("b", "", percent(node.f[index])),
+      element("span", "next", `${meaning(at, node.p, action)}. ${to.text}`),
+    );
+    return row;
+  }));
+}
+
+function renderHand(at, node, group) {
+  $("handTitle").textContent = `${state.hand}를 들었다면`;
+  const table = element("table");
+  const head = element("tr");
+  head.append(element("th", "", "무늬"));
+  for (const action of node.a) head.append(element("th", "", label(at, node.p, action)));
+  head.append(element("th", "", "승률"));
+  const thead = element("thead");
+  thead.append(head);
+  const body = element("tbody");
+  let close = 0;
+  let known = 0;
+  for (const { combo, frequencies, evs, equity } of group.combos) {
+    const row = element("tr");
+    const name = element("th");
+    for (const part of [combo.slice(0, 2), combo.slice(2)]) name.append(element("span", part[1], part[0] + SUITS[part[1]]));
+    row.append(name);
+    const best = Math.max(...evs.map((ev) => ev ?? -Infinity));
+    if (Number.isFinite(best)) {
+      known += 1;
+      if (evs.filter((ev) => best - ev <= SIMILAR_BB).length > 1) close += 1;
+    }
+    node.a.forEach((action, index) => {
+      const cell = element("td", evs[index] !== null && evs[index] === best ? "best" : "", percent(frequencies[index]));
+      cell.append(element("small", "", evs[index] === null ? "모름" : signed(evs[index])));
+      row.append(cell);
+    });
+    row.append(element("td", "", equity === null ? "모름" : percent(equity)));
+    body.append(row);
+  }
+  table.append(thead, body);
+  const scroll = element("div", "scroll");
+  scroll.append(table);
+  const notes = ["비율 아래의 작은 숫자는 그 행동을 했을 때 앞으로 버는 칩(bb)의 평균입니다. 지금 폴드하면 0입니다. 가장 큰 것을 굵게 적었습니다."];
+  if (close > 0) {
+    notes.push(close === known
+      ? `손익 차이가 ${SIMILAR_BB}bb 이하인 행동이 있어, 그중 어느 쪽을 골라도 비슷합니다.`
+      : `무늬 ${known}가지 중 ${close}가지는 손익이 거의 같은 행동이 둘 이상이라 어느 쪽을 골라도 비슷합니다.`);
+  }
+  $("hand").replaceChildren(scroll, ...notes.map((text) => element("p", "note", text)));
+}
+
+render();
+</script>
+</body>
+</html>
