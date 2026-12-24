@@ -432,8 +432,8 @@ mod trial {
             let observe = |event: IterationEvent<'_>| {
                 if let IterationEvent::RoundDone(round) = event {
                     println!(
-                        "{name} {}바퀴: 평균 EV 변화 {:.4}bb, 앞 전략이 잃는 양 {:.4}bb, SB {:+.4}bb, 플랍 풀이 {:.0}초",
-                        round.round,
+                        "{name} {}: 평균 EV 변화 {:.4}bb, 앞 전략이 잃는 양 {:.4}bb, SB {:+.4}bb, 플랍 풀이 {:.0}초",
+                        round.batch,
                         round.ev_change,
                         round.self_loss_bb,
                         round.sb_average_ev,

@@ -27,6 +27,9 @@ const SECONDS_PER_GIB: f64 = 16.0;
 /// 그래픽카드로 풀 때의 값. RTX 5060 Ti에서 플랍 몇 개로 어림한 것이라, 전체를 돌리면 실제 시간으로
 /// 고쳐야 한다.
 const SECONDS_PER_GIB_ON_GPU: f64 = 4.0;
+/// 거친 바퀴 하나의 시간. 정밀한 바퀴의 몇 배인지다. 40bb의 모노톤 플랍 두 개로 재면 0.37배였다
+/// (2026-12-25).
+const ROUGH_ROUND_SHARE: f64 = 0.4;
 
 #[cfg(not(all(windows, feature = "gpu")))]
 const NO_GPU: &str = "--gpu를 쓰려면 Windows에서 --features gpu를 붙여 빌드해야 합니다";
@@ -122,10 +125,14 @@ fn run_estimate(config: &IterationConfig) -> Result<(), Box<dyn Error>> {
                 largest_gib: gib(work.largest_bytes),
             })
             .collect(),
+        rough_rounds: config.rough_rounds,
         max_rounds: config.max_rounds,
+        rough_round_seconds: ROUGH_ROUND_SHARE * seconds(round),
         round_seconds: seconds(round),
         check_seconds: seconds(check),
-        max_seconds: seconds(round * u64::from(config.max_rounds) + check),
+        max_seconds: seconds(round)
+            * (ROUGH_ROUND_SHARE * f64::from(config.rough_rounds) + f64::from(config.max_rounds))
+            + seconds(check),
     })
 }
 
@@ -186,10 +193,7 @@ impl Progress {
                     solved.1 += seconds;
                 }
                 let cards: String = flop.cards.iter().map(ToString::to_string).collect();
-                let step = match batch {
-                    FlopBatch::Round(round) => format!("{round}바퀴"),
-                    FlopBatch::Check => "확인".to_string(),
-                };
+                let step = step_name(batch);
                 let source = if loaded { ", 저장된 것" } else { "" };
                 writeln!(
                     stderr,
@@ -200,8 +204,8 @@ impl Progress {
             }
             IterationEvent::RoundDone(round) => writeln!(
                 stderr,
-                "{}바퀴 끝: 평균 EV 변화 {:.5}bb, 앞 전략이 잃는 양 {:.5}bb, SB 평균 손익 {:+.5}bb, 플랍 풀이 {}",
-                round.round,
+                "{} 끝: 평균 EV 변화 {:.5}bb, 앞 전략이 잃는 양 {:.5}bb, SB 평균 손익 {:+.5}bb, 플랍 풀이 {}",
+                step_name(round.batch),
                 round.ev_change,
                 round.self_loss_bb,
                 round.sb_average_ev,
@@ -229,6 +233,14 @@ impl Progress {
             })
             .sum();
         format!(", 남은 시간 약 {}", hours(seconds))
+    }
+}
+
+fn step_name(batch: FlopBatch) -> String {
+    match batch {
+        FlopBatch::Rough(round) => format!("거친 {round}바퀴"),
+        FlopBatch::Round(round) => format!("{round}바퀴"),
+        FlopBatch::Check => "확인".to_string(),
     }
 }
 
@@ -274,6 +286,10 @@ struct PreflopJson {
 /// 플랍 이후의 가치를 구한 방법.
 #[derive(Serialize)]
 #[serde(untagged)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "실행마다 하나만 만들어 바로 출력한다"
+)]
 enum FlopValuesJson {
     Approximation {
         method: &'static str,
@@ -293,11 +309,17 @@ enum FlopValuesJson {
         /// 플랍 풀이의 목표. 시작 팟 대비 비율과 bb 중 더 작은 쪽까지 푼다.
         flop_target: f64,
         flop_target_bb: f64,
+        /// 거친 바퀴에서는 플랍 풀이의 목표를 이만큼 곱해 느슨하게 한다.
+        rough_factor: f64,
         /// 멈추는 평균 EV 변화(bb).
         max_ev_change: f64,
+        /// 정밀한 바퀴의 최대 수.
         max_rounds: u32,
         /// 정한 바퀴 안에 멈췄는지.
         converged: bool,
+        /// 정밀한 바퀴에 앞서 플랍을 거칠게 푼 바퀴.
+        rough_rounds: Vec<RoundJson>,
+        /// 정밀한 바퀴.
         rounds: Vec<RoundJson>,
         /// 더 많은 플랍으로 확인한 것. 멈추지 않았으면 `null`이다.
         check: Option<CheckJson>,
@@ -306,7 +328,7 @@ enum FlopValuesJson {
 
 #[derive(Serialize)]
 struct RoundJson {
-    round: u32,
+    round: usize,
     /// 앞의 프리플랍에서 바뀐 평균 EV(bb).
     ev_change: f64,
     /// 앞의 전략을 그 레인지로 새로 만든 가치표에서 쓸 때 한 판에 평균 잃는 양(bb).
@@ -357,7 +379,9 @@ struct MissedJson {
 struct EstimateJson {
     starting_stack: f64,
     flops: Vec<FlopWorkJson>,
+    rough_rounds: u32,
     max_rounds: u32,
+    rough_round_seconds: f64,
     round_seconds: f64,
     check_seconds: f64,
     /// 최대 바퀴를 모두 돌고 확인까지 할 때.
@@ -401,9 +425,10 @@ impl BatchJson {
 }
 
 impl RoundJson {
-    fn new(report: &RoundReport) -> RoundJson {
+    /// `round`는 1부터 센다.
+    fn new(round: usize, report: &RoundReport) -> RoundJson {
         RoundJson {
-            round: report.round,
+            round,
             ev_change: report.ev_change,
             self_loss_bb: report.self_loss_bb,
             sb_average_ev: report.sb_average_ev,
@@ -467,6 +492,12 @@ impl PreflopJson {
         report: &IterationReport,
     ) -> PreflopJson {
         let check = report.check.as_ref();
+        let rounds = |reports: &[RoundReport]| {
+            let numbered = (1..).zip(reports);
+            numbered
+                .map(|(round, report)| RoundJson::new(round, report))
+                .collect()
+        };
         let flop_values = FlopValuesJson::Solved {
             method: "representative_flops",
             note: if report.converged {
@@ -482,11 +513,13 @@ impl PreflopJson {
             min_weight: config.min_weight,
             flop_target: config.flop_target,
             flop_target_bb: config.flop_target_bb,
+            rough_factor: config.rough_factor,
             temperature: config.temperature,
             max_ev_change: config.max_ev_change,
             max_rounds: config.max_rounds,
             converged: report.converged,
-            rounds: report.rounds.iter().map(RoundJson::new).collect(),
+            rough_rounds: rounds(&report.rough_rounds),
+            rounds: rounds(&report.rounds),
             check: check.map(|check| CheckJson::new(config.check_flops.len(), check)),
         };
         PreflopJson::new(game, &report.solution, flop_values)
@@ -562,6 +595,7 @@ mod tests {
             starting_stack: 10.0,
             flops: representative_flops(FlopList::Thirty)[..3].to_vec(),
             check_flops: representative_flops(FlopList::Hundred)[..4].to_vec(),
+            rough_rounds: 1,
             max_rounds: 2,
             ..IterationConfig::default()
         };
@@ -601,7 +635,8 @@ mod tests {
 
     #[test]
     fn the_iteration_is_recorded_with_its_rounds_and_check() {
-        // 가짜 가치는 레인지와 상관없어 두 번째 바퀴에서 멈춘다.
+        // 가짜 가치는 레인지와 상관없어 두 번째 바퀴부터 바뀌지 않지만, 거친 바퀴 뒤에는 정밀한
+        // 바퀴를 두 번 돈다.
         let (report, json) = json("settled");
         assert!(report.converged);
         let values = &json["flop_values"];
@@ -609,10 +644,21 @@ mod tests {
         assert_eq!(values["note"], SOLVED_NOTE);
         assert_eq!(values["converged"], true);
         assert_eq!(values["flops"], 3);
+        let rough = values["rough_rounds"].as_array().unwrap();
+        assert_eq!(rough.len(), 1);
+        assert!(rough[0]["ev_change"].as_f64().unwrap() > 0.01);
         let rounds = values["rounds"].as_array().unwrap();
         assert_eq!(rounds.len(), 2);
-        assert!(rounds[0]["ev_change"].as_f64().unwrap() > 0.01);
-        assert_eq!(rounds[1]["ev_change"], 0.0);
+        assert_eq!(
+            (&rounds[0]["round"], &rounds[1]["round"]),
+            (&1.into(), &2.into())
+        );
+        // 가치표의 끝자리가 달라져 프리플랍 풀이가 다른 걸음에서 멈추므로, 풀이의 허용 오차만큼은
+        // 차이가 난다.
+        for round in rounds {
+            let change = round["ev_change"].as_f64().unwrap();
+            assert!(change < 1e-4, "{change}");
+        }
         assert_eq!(rounds[1]["self_loss_bb"], report.rounds[1].self_loss_bb);
         assert_eq!(rounds[1]["flop_solves"]["seconds"], 4.0 * 3.0 * 2.0);
         assert_eq!(rounds[1]["flop_reaches"].as_array().unwrap().len(), 4);

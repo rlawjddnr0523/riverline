@@ -6,8 +6,10 @@
 //! 2. 나온 레인지로 대표 플랍을 풀어 가치표를 새로 만들고, 지금까지의 바퀴에서 만든 가치표를 평균한
 //!    것으로 프리플랍을 다시 푼다. 이것이 한 바퀴다. 새 가치표만 쓰면 두 레인지가 바퀴마다 서로에게
 //!    반응하며 오가고 멈추지 않는다.
-//! 3. 앞의 프리플랍과 비교한 [평균 EV 변화](average_ev_change)가 기준 이하이면 멈춘다.
-//! 4. 멈췄으면 마지막 레인지로 더 많은 플랍을 한 번 풀어, 구한 전략이 그 가치표에서 얼마나
+//! 3. 처음 몇 바퀴는 플랍을 거칠게 푼다. 승률로 어림한 가치표는 실제와 많이 달라 첫 바퀴들의 레인지는
+//!    어차피 크게 바뀌므로, 정밀하게 풀 까닭이 없다.
+//! 4. 정밀한 바퀴에서 앞의 프리플랍과 비교한 [평균 EV 변화](average_ev_change)가 기준 이하이면 멈춘다.
+//! 5. 멈췄으면 마지막 레인지로 더 많은 플랍을 한 번 풀어, 구한 전략이 그 가치표에서 얼마나
 //!    잃는지 잰다.
 //!
 //! 이 방법이 수렴한다는 보장은 없다. 정한 바퀴 안에 멈추지 않으면 멈추지 않았다고 알리고 끝낸다.
@@ -66,9 +68,14 @@ pub struct IterationConfig {
     /// 푼다. 팟이 클수록 같은 비율이 더 많은 bb이기 때문이다.
     pub flop_target_bb: f64,
     pub flop_max_iterations: u32,
-    /// 평균 EV 변화(bb)가 이 값 이하이면 멈춘다.
+    /// 정밀한 바퀴에 앞서 플랍을 거칠게 푸는 바퀴의 수.
+    pub rough_rounds: u32,
+    /// 거친 바퀴에서 목표 exploitability에 곱하는 수. 1 이상이다.
+    pub rough_factor: f64,
+    /// 정밀한 바퀴의 평균 EV 변화(bb)가 이 값 이하이면 멈춘다. 거친 바퀴를 돌았으면 정밀한 바퀴를
+    /// 적어도 두 번 돈다. 첫 번째에는 가치표의 대부분이 아직 거칠게 구한 것이기 때문이다.
     pub max_ev_change: f64,
-    /// 이만큼 돌아도 멈추지 않으면 그만둔다.
+    /// 정밀한 바퀴를 이만큼 돌아도 멈추지 않으면 그만둔다.
     pub max_rounds: u32,
     /// 플랍 풀이에 쓸 스레드 수. 0이면 논리 코어 수만큼 쓴다. 결과와는 상관없다.
     pub threads: usize,
@@ -90,6 +97,8 @@ impl Default for IterationConfig {
             flop_target: 0.005,
             flop_target_bb: 0.01,
             flop_max_iterations: 10_000,
+            rough_rounds: 4,
+            rough_factor: 8.0,
             max_ev_change: 0.01,
             max_rounds: 5,
             threads: 0,
@@ -101,7 +110,9 @@ impl Default for IterationConfig {
 /// 한 가지 레인지로 플랍들을 한 번 푸는 단위.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FlopBatch {
-    /// 1부터 센 바퀴.
+    /// 플랍을 거칠게 푸는 바퀴. 1부터 센다.
+    Rough(u32),
+    /// 플랍을 정밀하게 푸는 바퀴. 1부터 센다.
     Round(u32),
     /// 멈춘 뒤 [`IterationConfig::check_flops`]로 확인한다.
     Check,
@@ -110,6 +121,7 @@ pub enum FlopBatch {
 impl fmt::Display for FlopBatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            FlopBatch::Rough(round) => write!(f, "rough-{round}"),
             FlopBatch::Round(round) => write!(f, "round-{round}"),
             FlopBatch::Check => f.write_str("check"),
         }
@@ -171,8 +183,7 @@ pub struct FlopBatchReport {
 /// 한 바퀴의 기록.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RoundReport {
-    /// 1부터 센다.
-    pub round: u32,
+    pub batch: FlopBatch,
     pub flops: FlopBatchReport,
     /// 앞의 프리플랍에서 바뀐 평균 EV(bb).
     pub ev_change: f64,
@@ -200,12 +211,14 @@ pub struct CheckReport {
 /// 되풀이의 결과.
 #[derive(Clone, PartialEq, Debug)]
 pub struct IterationReport {
+    pub rough_rounds: Vec<RoundReport>,
+    /// 정밀한 바퀴.
     pub rounds: Vec<RoundReport>,
-    /// 정한 바퀴 안에 평균 EV 변화가 기준 이하가 됐는지.
+    /// 정밀한 바퀴의 평균 EV 변화가 정한 바퀴 안에 기준 이하가 됐는지.
     pub converged: bool,
     /// 마지막 바퀴의 프리플랍.
     pub solution: PreflopSolution,
-    /// 모든 바퀴의 가치표를 평균한 것. 마지막 프리플랍은 이것으로 풀었다.
+    /// 거친 바퀴까지 모든 바퀴의 가치표를 평균한 것. 마지막 프리플랍은 이것으로 풀었다.
     pub flop_values: FlopValues,
     /// 멈추지 않았거나 확인할 플랍이 없으면 `None`이다.
     pub check: Option<CheckReport>,
@@ -221,6 +234,7 @@ pub enum IterationError {
     NoFlops,
     ZeroMaxRounds,
     InvalidFlopTarget(f64),
+    InvalidRoughFactor(f64),
     InvalidMaxEvChange(f64),
 }
 
@@ -236,6 +250,9 @@ impl fmt::Display for IterationError {
                 f,
                 "플랍 풀이의 목표 exploitability는 0보다 커야 합니다: {value}"
             ),
+            IterationError::InvalidRoughFactor(value) => {
+                write!(f, "거친 바퀴의 배수는 1 이상이어야 합니다: {value}")
+            }
             IterationError::InvalidMaxEvChange(value) => {
                 write!(f, "멈추는 평균 EV 변화는 0 이상이어야 합니다: {value}")
             }
@@ -328,7 +345,7 @@ fn flop_result(solution: &Solution, started: Instant) -> FlopResult {
 #[derive(Clone, PartialEq, Debug)]
 pub struct IterationWork {
     pub flop: PreflopFlop,
-    /// 목표 exploitability. 시작 팟 대비 비율이다.
+    /// 정밀한 바퀴와 확인의 목표 exploitability. 시작 팟 대비 비율이다.
     pub target: f64,
     /// [`IterationConfig::flops`]를 한 번씩 풀 때의 예상 메모리의 합(바이트).
     pub round_bytes: u64,
@@ -349,7 +366,8 @@ pub fn iteration_work(config: &IterationConfig) -> Result<Vec<IterationWork>, It
         let mut sum = |flops: &[RepresentativeFlop]| -> Result<u64, IterationError> {
             let mut sum = 0;
             for flop in flops {
-                let bytes = memory_bytes(&config.spot(start, &all, &all, flop)?)?;
+                let spot = config.spot(FlopBatch::Check, start, &all, &all, flop)?;
+                let bytes = memory_bytes(&spot)?;
                 largest_bytes = bytes.max(largest_bytes);
                 sum += bytes;
             }
@@ -393,24 +411,26 @@ pub fn iterate(
 
     let mut flop_values = game.equity_flop_values(config.oop_factor)?;
     let mut solution = game.solve_smoothed(&flop_values, config.temperature)?;
-    let mut rounds = Vec::new();
+    let mut rounds: Vec<RoundReport> = Vec::new();
     let mut converged = false;
-    while !converged && (rounds.len() as u32) < config.max_rounds {
-        let round = rounds.len() as u32 + 1;
-        let (new, flops) = run.solve_batch(FlopBatch::Round(round), &config.flops, &solution)?;
+    let rough = (1..=config.rough_rounds).map(FlopBatch::Rough);
+    for batch in rough.chain((1..=config.max_rounds).map(FlopBatch::Round)) {
+        let (new, flops) = run.solve_batch(batch, &config.flops, &solution)?;
         let self_loss_bb = loss_bb(&game.evaluate(&new, &solution.strategy)?);
         // 승률로 어림한 첫 가치표는 평균에 넣지 않는다.
-        flop_values = if round == 1 {
+        flop_values = if rounds.is_empty() {
             new
         } else {
-            blend(&game, &flop_values, &new, 1.0 / f64::from(round))
+            blend(&game, &flop_values, &new, 1.0 / (rounds.len() + 1) as f64)
         };
         let next = game.solve_smoothed(&flop_values, config.temperature)?;
         let ev_change = average_ev_change(&solution.values, &next.values);
         solution = next;
-        converged = ev_change <= config.max_ev_change;
+        let least = if config.rough_rounds == 0 { 1 } else { 2 };
+        converged = matches!(batch, FlopBatch::Round(round) if round >= least)
+            && ev_change <= config.max_ev_change;
         let report = RoundReport {
-            round,
+            batch,
             flops,
             ev_change,
             self_loss_bb,
@@ -425,7 +445,11 @@ pub fn iterate(
         };
         (run.observe)(IterationEvent::RoundDone(&report));
         rounds.push(report);
+        if converged {
+            break;
+        }
     }
+    let precise = rounds.split_off(config.rough_rounds as usize);
 
     let check = if converged && !config.check_flops.is_empty() {
         let (values, flops) = run.solve_batch(FlopBatch::Check, &config.check_flops, &solution)?;
@@ -439,7 +463,8 @@ pub fn iterate(
         None
     };
     Ok(IterationReport {
-        rounds,
+        rough_rounds: rounds,
+        rounds: precise,
         converged,
         solution,
         flop_values,
@@ -477,6 +502,9 @@ impl IterationConfig {
                 return Err(IterationError::InvalidFlopTarget(target));
             }
         }
+        if self.rough_factor.is_nan() || self.rough_factor < 1.0 {
+            return Err(IterationError::InvalidRoughFactor(self.rough_factor));
+        }
         if self.max_ev_change.is_nan() || self.max_ev_change < 0.0 {
             return Err(IterationError::InvalidMaxEvChange(self.max_ev_change));
         }
@@ -489,13 +517,18 @@ impl IterationConfig {
 
     fn spot(
         &self,
+        batch: FlopBatch,
         start: &PreflopFlop,
         sb: &[f64; HandClass::COUNT],
         bb: &[f64; HandClass::COUNT],
         flop: &RepresentativeFlop,
     ) -> Result<SpotConfig, FlopValueError> {
+        let looser = match batch {
+            FlopBatch::Rough(_) => self.rough_factor,
+            FlopBatch::Round(_) | FlopBatch::Check => 1.0,
+        };
         Ok(SpotConfig {
-            target_exploitability: self.target(start),
+            target_exploitability: self.target(start) * looser,
             max_iterations: self.flop_max_iterations,
             threads: self.threads,
             ..flop_value_spot(start, sb, bb, flop.cards, self.min_weight)?
@@ -525,7 +558,7 @@ impl Run<'_> {
         let mut jobs = Vec::with_capacity(starts.len() * list.len());
         for (at, (start, reach)) in starts.iter().zip(reaches).enumerate() {
             for flop in list {
-                let spot = self.config.spot(start, &reach.sb, &reach.bb, flop)?;
+                let spot = self.config.spot(batch, start, &reach.sb, &reach.bb, flop)?;
                 jobs.push((at, flop, memory_bytes(&spot)?, spot));
             }
         }
