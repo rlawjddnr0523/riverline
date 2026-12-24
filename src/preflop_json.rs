@@ -262,6 +262,8 @@ enum FlopValuesJson {
         /// 바퀴마다 푼 플랍의 수.
         flops: usize,
         min_weight: f64,
+        /// 프리플랍 전략을 다듬는 정도(bb). 클수록 EV가 다른 행동도 섞는다.
+        temperature: f64,
         /// 플랍 풀이의 목표. 시작 팟 대비 비율과 bb 중 더 작은 쪽까지 푼다.
         flop_target: f64,
         flop_target_bb: f64,
@@ -450,6 +452,7 @@ impl PreflopJson {
             min_weight: config.min_weight,
             flop_target: config.flop_target,
             flop_target_bb: config.flop_target_bb,
+            temperature: config.temperature,
             max_ev_change: config.max_ev_change,
             max_rounds: config.max_rounds,
             converged: report.converged,

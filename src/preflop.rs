@@ -348,10 +348,23 @@ impl Default for PreflopSolveConfig {
     }
 }
 
+/// [`PreflopGame::solve_smoothed`]가 멈추는 갈림. 한 결정에 이른 핸드들의 빈도가 평균 이만큼 덜
+/// 맞는 것까지 받아들인다.
+const SMOOTHED_TOLERANCE: f64 = 1e-4;
+const SMOOTHED_MAX_STEPS: u32 = 50_000;
+const SMOOTHED_FIRST_STEP: f64 = 0.3;
+/// 한 번에 옮기는 폭이 `s`이면 이 값을 `s`로 나눈 만큼 걸은 뒤 폭을 반으로 줄인다. 폭이 `s`일 때
+/// 갈림은 한 걸음에 `1 - s`배로 줄어, 이만큼이면 1억 분의 1 아래가 된다. 갈림이 잠시 줄지 않는다고
+/// 바로 폭을 줄이면, 거의 오지 않는 결정이 자리를 잡기 전에 폭이 0에 가까워져 멈춘다.
+const SMOOTHED_HOLD: f64 = 20.0;
+/// 다듬은 전략에서 가장 드문 행동의 빈도. 모든 결정에 이르게 해 EV를 언제나 알 수 있다.
+const SMOOTHED_FLOOR: f64 = 1e-12;
+
 /// 풀이 결과.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PreflopSolution {
-    /// DCFR의 평균 전략.
+    /// [`solve`](PreflopGame::solve)는 DCFR의 평균 전략,
+    /// [`solve_smoothed`](PreflopGame::solve_smoothed)는 다듬은 전략이다.
     pub strategy: PreflopStrategy,
     /// `strategy`에서 계산한 값.
     pub values: PreflopValues,
@@ -373,6 +386,10 @@ pub enum PreflopError {
     InvalidOopFactor(f64),
     InvalidTargetExploitability(f64),
     ZeroMaxIterations,
+    /// 다듬는 정도가 0보다 큰 유한한 수가 아니다.
+    InvalidTemperature(f64),
+    /// 다듬은 전략이 정한 걸음 안에 자리를 잡지 못했다.
+    SmoothingDidNotSettle,
     /// 게임에서 플랍에 이르는 길인데 가치표가 없다.
     MissingFlopValues(FlopEntry),
     /// 가치표의 값이 유한한 수가 아니다.
@@ -410,6 +427,12 @@ impl fmt::Display for PreflopError {
                 write!(f, "목표 exploitability는 0 이상이어야 합니다: {value}")
             }
             PreflopError::ZeroMaxIterations => f.write_str("최대 반복 횟수는 1 이상이어야 합니다"),
+            PreflopError::InvalidTemperature(value) => {
+                write!(f, "다듬는 정도(bb)는 0보다 커야 합니다: {value}")
+            }
+            PreflopError::SmoothingDidNotSettle => f.write_str(
+                "다듬은 전략이 자리를 잡지 못했습니다. 다듬는 정도를 키우면 더 쉽게 자리를 잡습니다",
+            ),
             PreflopError::MissingFlopValues(entry) => {
                 write!(f, "{entry} 플랍의 가치표가 없습니다")
             }
@@ -652,6 +675,59 @@ impl PreflopGame {
                 }
             }
         }
+    }
+
+    /// `flop_values`를 고정하고, EV가 거의 같은 행동을 섞는 전략으로 푼다.
+    ///
+    /// 균형 전략은 EV가 거의 같은 행동 사이에서 가치표가 조금만 달라져도 뒤집힌다. 여기서는 결정마다
+    /// 행동의 빈도를 `exp(EV / temperature)`에 비례하게 해, 가치표가 조금 바뀌면 전략도 조금만
+    /// 바뀐다. EV가 `temperature`(bb)만큼 낮은 행동은 가장 좋은 행동의 약 37%, 다섯 배 낮은 행동은
+    /// 1% 미만으로 한다. 두 플레이어가 서로의 이런 전략에 맞춘 상태(logit quantal response
+    /// equilibrium)를 구하며, 같은 가치표에서는 언제나 같은 답이 나온다.
+    ///
+    /// 그 대신 균형보다 조금 더 공략당한다. 얼마나인지는 결과의 exploitability에 나온다.
+    pub fn solve_smoothed(
+        &self,
+        flop_values: &FlopValues,
+        temperature: f64,
+    ) -> Result<PreflopSolution, PreflopError> {
+        let started = Instant::now();
+        if !(temperature.is_finite() && temperature > 0.0) {
+            return Err(PreflopError::InvalidTemperature(temperature));
+        }
+        let sides = self.sides(flop_values)?;
+        let mut strategy = PreflopStrategy {
+            frequencies: self
+                .decisions
+                .iter()
+                .map(|d| vec![[1.0 / d.actions.len() as f64; CLASSES]; d.actions.len()])
+                .collect(),
+        };
+        let mut step = SMOOTHED_FIRST_STEP;
+        let mut held = 0.0;
+        for iterations in 1..=SMOOTHED_MAX_STEPS {
+            let values = self.measure(&sides, &strategy);
+            let reply = smoothed_reply(&values, temperature);
+            let gap = widest_gap(&values, &strategy, &reply);
+            if gap <= SMOOTHED_TOLERANCE {
+                return Ok(PreflopSolution {
+                    strategy,
+                    values,
+                    iterations,
+                    solve_time: started.elapsed(),
+                });
+            }
+            held += step;
+            if held > SMOOTHED_HOLD {
+                (step, held) = (step / 2.0, 0.0);
+            }
+            // 지금의 답으로 바로 옮기면 두 플레이어가 서로를 쫓아 돈다. 조금 앞을 내다본 곳에서 구한
+            // 답으로 옮기면 돌지 않고 모인다(extragradient).
+            let ahead = toward(&strategy, &reply, step);
+            let reply = smoothed_reply(&self.measure(&sides, &ahead), temperature);
+            strategy = toward(&strategy, &reply, step);
+        }
+        Err(PreflopError::SmoothingDidNotSettle)
     }
 
     /// 풀이와 상관없이, 주어진 전략을 주어진 가치표에서 평가한다.
@@ -1029,6 +1105,70 @@ fn proportions(values: &[PerClass]) -> Vec<PerClass> {
             })
         })
         .collect()
+}
+
+/// 결정마다 행동의 빈도를 `exp(EV / temperature)`에 비례하게 한 전략.
+fn smoothed_reply(values: &PreflopValues, temperature: f64) -> PreflopStrategy {
+    let of_decision = |decision: &DecisionValues| {
+        let evs = &decision.action_evs;
+        let mut frequencies = vec![[0.0; CLASSES]; evs.len()];
+        for class in 0..CLASSES {
+            let ev = |action: &[Option<f64>; CLASSES]| {
+                action[class].expect("모든 행동의 빈도가 0보다 커 모든 결정에 이른다")
+            };
+            let best = evs.iter().map(ev).fold(f64::NEG_INFINITY, f64::max);
+            let weight = |action| {
+                ((ev(action) - best) / temperature)
+                    .exp()
+                    .max(SMOOTHED_FLOOR)
+            };
+            let total: f64 = evs.iter().map(weight).sum();
+            for (frequencies, action) in frequencies.iter_mut().zip(evs) {
+                frequencies[class] = weight(action) / total;
+            }
+        }
+        frequencies
+    };
+    PreflopStrategy {
+        frequencies: values.decisions.iter().map(of_decision).collect(),
+    }
+}
+
+/// 결정마다 거기 이른 핸드들의 빈도가 `a`와 `b`에서 평균 얼마나 다른지 재어, 가장 큰 것.
+fn widest_gap(values: &PreflopValues, a: &PreflopStrategy, b: &PreflopStrategy) -> f64 {
+    let gap = |((a, b), decision): ((&Vec<PerClass>, &Vec<PerClass>), &DecisionValues)| {
+        let moved = a.iter().zip(b).flat_map(|(a, b)| {
+            let reach = decision.class_reach.iter();
+            a.iter()
+                .zip(b)
+                .zip(reach)
+                .map(|((a, b), r)| r * (a - b).abs())
+        });
+        moved.sum::<f64>() / decision.reach
+    };
+    let pairs = a.frequencies.iter().zip(&b.frequencies);
+    pairs.zip(&values.decisions).map(gap).fold(0.0, f64::max)
+}
+
+/// `from`에서 `to` 쪽으로 `step`(0~1)만큼 옮긴 전략.
+fn toward(from: &PreflopStrategy, to: &PreflopStrategy, step: f64) -> PreflopStrategy {
+    let mix = |from: &PerClass, to: &PerClass| {
+        std::array::from_fn(|class| from[class] + step * (to[class] - from[class]))
+    };
+    let of_decision = |(from, to): (&Vec<PerClass>, &Vec<PerClass>)| {
+        from.iter()
+            .zip(to)
+            .map(|(from, to)| mix(from, to))
+            .collect()
+    };
+    PreflopStrategy {
+        frequencies: from
+            .frequencies
+            .iter()
+            .zip(&to.frequencies)
+            .map(of_decision)
+            .collect(),
+    }
 }
 
 /// `matrix`의 행을 상대의 도달 확률로 가중해 더한다.
