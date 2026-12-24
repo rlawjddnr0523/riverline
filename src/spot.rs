@@ -228,6 +228,29 @@ impl Spot {
         })
     }
 
+    /// 이 스팟을 만드는 설정. 보드는 카드 번호 순이고, 레인지에 보드와 겹치는 콤보는 없다.
+    pub(crate) fn config(&self) -> SpotConfig {
+        let range = |player| {
+            let mut weights = vec![0.0; Combo::COUNT];
+            for &(combo, weight) in self.range(player) {
+                weights[combo.index()] = weight;
+            }
+            Range::from_combos(|combo| weights[combo.index()])
+        };
+        SpotConfig {
+            board: self.board.iter().collect(),
+            oop_range: range(Player::Oop),
+            ip_range: range(Player::Ip),
+            starting_pot: self.starting_pot,
+            effective_stack: self.stack * self.starting_pot,
+            previous_aggressor: self.previous_aggressor,
+            bet_tree: self.bet_tree.clone(),
+            target_exploitability: self.target_exploitability,
+            max_iterations: self.max_iterations,
+            threads: self.threads,
+        }
+    }
+
     pub(crate) fn layout(&self) -> Layout {
         let combos = |range: &[(Combo, f32)]| -> Vec<Combo> {
             range.iter().map(|&(combo, _)| combo).collect()

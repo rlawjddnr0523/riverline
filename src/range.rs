@@ -37,6 +37,14 @@ impl Range {
         range
     }
 
+    /// 콤보마다의 가중치(0~1)로 만든 레인지.
+    pub(crate) fn from_combos(weight: impl Fn(Combo) -> f32) -> Range {
+        let weights = (0..Combo::COUNT).map(|index| Combo::from_index(index).map_or(0.0, &weight));
+        Range {
+            weights: weights.collect(),
+        }
+    }
+
     /// 레인지에 없는 콤보는 0이다.
     pub fn weight(&self, combo: Combo) -> f32 {
         self.weights[combo.index()]

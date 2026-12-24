@@ -17,7 +17,7 @@ pub fn check_node_path(
 }
 
 /// `cards`가 깔린 `street`에서 `path`를 따라간다. 규칙은 `Solution::node_at`과 같다.
-fn walk(mut street: &Street, mut cards: CardSet, path: &str) -> Result<(), PathError> {
+pub(crate) fn walk(mut street: &Street, mut cards: CardSet, path: &str) -> Result<(), PathError> {
     let mut node = &street.root;
     let mut step = 0;
     for found in path.split('/').filter(|_| !path.is_empty()) {

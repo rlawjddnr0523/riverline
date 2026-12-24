@@ -23,6 +23,7 @@ mod push_fold;
 mod range;
 mod representative_flops;
 mod routes;
+mod saved_solution;
 mod solution;
 mod spot;
 mod symmetry;
@@ -62,9 +63,10 @@ pub use push_fold::{
 };
 pub use range::{ParseRangeError, Range, RangeErrorKind};
 pub use representative_flops::{FlopList, RepresentativeFlop, representative_flops};
+pub use saved_solution::{RIVER_TARGET, SavedNodeError, SavedSolution};
 pub use solution::{
-    ComboStrategy, FirstChoice, NodeStrategy, PathError, Progress, RootEv, Solution, TreeEstimate,
-    estimate, solve, solve_observed, solve_with_progress,
+    ComboStrategy, FirstChoice, NodeDetails, NodeStrategy, PathError, Progress, RootEv, Solution,
+    TreeEstimate, estimate, solve, solve_observed, solve_with_progress,
 };
 pub use spot::{Player, SpotConfig, SpotError};
 pub use tree::{Action, BetSize, BetTree};

@@ -93,6 +93,13 @@ impl CardSet {
         self.0 & (1 << card.0) != 0
     }
 
+    /// 카드 번호 순으로.
+    pub fn iter(self) -> impl Iterator<Item = Card> {
+        (0..52)
+            .filter_map(Card::from_index)
+            .filter(move |&card| self.contains(card))
+    }
+
     pub fn len(self) -> usize {
         self.0.count_ones() as usize
     }

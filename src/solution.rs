@@ -369,6 +369,30 @@ impl Solution {
     /// 루트다. 행동의 표기는 [`Action`]을 문자열로 쓴 것이고, 턴과 리버 카드가 깔리는
     /// 지점에서는 `turn:<카드>`, `river:<카드>`를 쓴다.
     pub fn node_at(&self, path: &str) -> Result<NodeStrategy, PathError> {
+        let (at, decision) = self.locate(path)?;
+        Ok(self.strategy(decision, &at))
+    }
+
+    /// [`Solution::node_at`]의 결과와 행동마다의 EV.
+    pub fn details_at(&self, path: &str) -> Result<NodeDetails, PathError> {
+        let (at, decision) = self.locate(path)?;
+        Ok(NodeDetails {
+            strategy: self.strategy(decision, &at),
+            action_evs: self.action_evs(decision, &at),
+        })
+    }
+
+    /// 푼 스팟의 설정. 보드는 카드 번호 순이다.
+    pub(crate) fn config(&self) -> SpotConfig {
+        self.spot.config()
+    }
+
+    /// 루트의 스트리트.
+    pub(crate) fn street(&self) -> &Street {
+        &self.street
+    }
+
+    fn locate(&self, path: &str) -> Result<(Location<'_>, &Decision), PathError> {
         let steps = path.split('/').filter(|_| !path.is_empty());
         let mut at = self.start();
         let mut step = 0;
@@ -403,7 +427,7 @@ impl Solution {
             }
         }
         match at.node {
-            Node::Decision(decision) => Ok(self.strategy(decision, &at)),
+            Node::Decision(decision) => Ok((at, decision)),
             // 올인 뒤에는 카드만 깔리므로 카드를 더 적어도 결정 노드가 없다.
             Node::Chance(_) if !at.street.street.has_decision(at.node) => {
                 Err(PathError::HandOver { step })
@@ -556,6 +580,55 @@ impl Solution {
             combos,
         }
     }
+
+    /// `decision`에서 행동마다의 EV. [`NodeDetails::action_evs`]다.
+    fn action_evs(&self, decision: &Decision, at: &Location) -> Vec<Vec<Option<f32>>> {
+        let player = decision.player;
+        let opponent_reach = at.reach_in_tree(player.opponent());
+        let width = self.layout.width(player);
+        let board = at.street.board;
+        let mut compatible = zeros(width);
+        board.compatible_reach(player, &opponent_reach, &mut compatible);
+        let street = at.street;
+        let values: Vec<Vec<f64>> = decision
+            .children
+            .iter()
+            .map(|child| {
+                let mut values = zeros(width);
+                self.pool.install(|| {
+                    let play = Play::Average;
+                    node_values(street, child, player, play, &opponent_reach, &mut values);
+                });
+                values
+            })
+            .collect();
+        let range = self.spot.range(player).iter();
+        range
+            .zip(self.layout.slots(player))
+            .filter(|((combo, _), _)| !combo.overlaps(at.cards))
+            .map(|(_, &slot)| {
+                let i = at.slots[player.index()][slot];
+                let ev = |values: &Vec<f64>| {
+                    // `strategy`의 EV와 같은 기준이다.
+                    (compatible[i] > 0.0).then(|| {
+                        let value = values[i] / compatible[i] + 0.5 + decision.invested;
+                        (value * self.spot.starting_pot) as f32
+                    })
+                };
+                values.iter().map(ev).collect()
+            })
+            .collect()
+    }
+}
+
+/// 결정 노드 하나의 결과와 행동마다의 EV.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeDetails {
+    pub strategy: NodeStrategy,
+    /// `strategy.combos`의 순서로, 콤보마다 `strategy.actions`의 순서로. 이 노드에서 그 행동을 하고
+    /// 그 뒤로는 두 플레이어가 평균 전략을 쓸 때의 EV(칩)다. 기준과 `None`의 조건은
+    /// [`ComboStrategy::ev`]와 같다.
+    pub action_evs: Vec<Vec<Option<f32>>>,
 }
 
 /// 루트에서 액션 경로를 따라 도착한 지점.
