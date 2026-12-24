@@ -98,3 +98,42 @@ fn bad_preflop_arguments_fail_with_a_reason() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--preflop"));
 }
+
+#[test]
+fn the_iteration_can_be_sized_without_solving() {
+    let output = preflop(&["10", "--estimate"]);
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["starting_stack"], 10.0);
+    assert_eq!(json["max_rounds"], 5);
+    let flops = json["flops"].as_array().unwrap();
+    assert_eq!(flops.len(), 4);
+    assert_eq!(flops[0]["path"], "limp/check");
+    assert_eq!(flops[0]["target_exploitability"], 0.005);
+    let number = |value: &Value| value.as_f64().unwrap();
+    assert!(number(&flops[0]["round_gib"]) < number(&flops[0]["check_gib"]));
+    let expected = 5.0 * number(&json["round_seconds"]) + number(&json["check_seconds"]);
+    assert!((number(&json["max_seconds"]) - expected).abs() < 1e-6 * expected);
+
+    let output = preflop(&["10", "--estimate", "--flop-target", "0.0015"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["flops"][0]["target_exploitability"], 0.0015);
+}
+
+#[test]
+fn wrong_iteration_options_are_refused() {
+    for (args, code) in [
+        (&["10", "--solve-flops"][..], 2),
+        (&["10", "--unknown"], 2),
+        // 플랍을 풀지 않으면 목표가 뜻이 없다.
+        (&["10", "--flop-target", "0.005"], 2),
+        // 0.5%를 0.5로 적은 실수.
+        (&["10", "--estimate", "--flop-target", "0.5"], 1),
+        (&["10", "--estimate", "--flop-target", "0"], 1),
+        (&["10", "--estimate", "--flop-target", "abc"], 1),
+    ] {
+        let output = preflop(args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}

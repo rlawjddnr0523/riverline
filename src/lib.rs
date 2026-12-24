@@ -12,8 +12,10 @@ mod evaluator;
 mod exploitability;
 mod flop_equity;
 mod flop_search;
+mod flop_store;
 mod flop_values;
 mod hand_class;
+mod iteration;
 mod memory;
 mod node_path;
 mod preflop;
@@ -37,10 +39,16 @@ pub use flop_equity::{FlopEquities, FlopMatchup, canonical_flops};
 pub use flop_search::{
     FlopError, FlopSearch, SelectedFlop, flop_error, optimize_flop_weights, select_flops,
 };
+pub use flop_store::{FlopResult, FlopStoreError};
 pub use flop_values::{
     DEFAULT_MIN_WEIGHT, FLOP_VALUE_MEMORY_LIMIT, FlopValueError, flop_value_spot,
 };
 pub use hand_class::{HandClass, ParseHandClassError};
+pub use iteration::{
+    CheckReport, FlopBatch, FlopBatchReport, IterationConfig, IterationError, IterationEvent,
+    IterationReport, IterationWork, MissedFlop, RareFlop, RoundReport, average_ev_change, iterate,
+    iteration_work, solve_flop,
+};
 pub use memory::peak_memory_bytes;
 pub use node_path::check_node_path;
 pub use preflop::{

@@ -51,6 +51,28 @@ pub struct ClassValues {
 }
 
 impl ClassValues {
+    /// `cell(IP의 클래스, OOP의 클래스)`로 칸을 채운다. 저장해 둔 값을 되살리거나 풀이를 대신할 값을
+    /// 넣을 때 쓴다.
+    pub fn from_fn(
+        player: Player,
+        starting_pot: f64,
+        effective_stack: f64,
+        mut cell: impl FnMut(HandClass, HandClass) -> ClassPairValue,
+    ) -> ClassValues {
+        let mut cells = Vec::with_capacity(CLASSES * CLASSES);
+        for ip in HandClass::all() {
+            for oop in HandClass::all() {
+                cells.push(cell(ip, oop));
+            }
+        }
+        ClassValues {
+            player,
+            starting_pot,
+            effective_stack,
+            cells,
+        }
+    }
+
     /// 누구의 값인지.
     pub fn player(&self) -> Player {
         self.player

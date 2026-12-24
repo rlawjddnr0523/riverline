@@ -1,0 +1,521 @@
+//! 프리플랍과 플랍 풀이를 번갈아 하는 되풀이의 테스트.
+//!
+//! 플랍 풀이는 몇 분씩 걸리므로 레인지에 따라 바뀌는 가짜 가치로 바꿔 끼운다.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gto_solver::{
+    Card, ClassPairValue, ClassValues, Combo, FlopEntry, FlopList, FlopResult, FlopStoreError,
+    FlopValueError, FlopValueTable, FlopValues, HandClass, IterationConfig, IterationError,
+    IterationEvent, IterationReport, Player, PreflopActions, PreflopGame, PreflopSolveConfig,
+    PreflopStrategy, Range, RepresentativeFlop, SpotConfig, all_in_matchup, average_ev_change,
+    iterate, iteration_work, parse_cards, representative_flops, solve, solve_flop,
+};
+
+const CLASSES: usize = HandClass::COUNT;
+
+/// 테스트마다 따로 쓰고 끝나면 지우는 폴더.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let path = std::env::temp_dir().join(format!("riverline-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        Folder(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn flops(list: &[(&str, f64)]) -> Vec<RepresentativeFlop> {
+    list.iter()
+        .map(|&(cards, weight)| RepresentativeFlop {
+            cards: parse_cards(cards).unwrap().try_into().unwrap(),
+            weight,
+        })
+        .collect()
+}
+
+/// 플랍 상황 넷 × 플랍 둘로 한 바퀴에 8번, 확인에 12번 푼다.
+fn config() -> IterationConfig {
+    IterationConfig {
+        starting_stack: 25.0,
+        flops: flops(&[("Ks7d2c", 0.6), ("9h9d4c", 0.4)]),
+        check_flops: flops(&[("AsTd3c", 0.5), ("8h7h5c", 0.3), ("QdQc6s", 0.2)]),
+        // 여기서 보는 것은 프리플랍 풀이의 정확도와 상관없다.
+        preflop: PreflopSolveConfig {
+            target_exploitability: 1e-4,
+            ..PreflopSolveConfig::default()
+        },
+        ..IterationConfig::default()
+    }
+}
+
+/// 두 클래스의, 보드와도 서로도 겹치지 않는 콤보 쌍의 수.
+fn pairs(board: &[Card]) -> Vec<u32> {
+    let live = |class: HandClass| -> Vec<Combo> {
+        let combos = class.combos();
+        combos
+            .filter(|combo| !combo.cards().iter().any(|card| board.contains(card)))
+            .collect()
+    };
+    let combos: Vec<_> = HandClass::all().map(live).collect();
+    let mut pairs = Vec::with_capacity(CLASSES * CLASSES);
+    for a in &combos {
+        for b in &combos {
+            let apart = |a: &Combo, b: &Combo| !a.cards().iter().any(|c| b.cards().contains(c));
+            let count = a.iter().flat_map(|a| b.iter().filter(move |b| apart(a, b)));
+            pairs.push(count.count() as u32);
+        }
+    }
+    pairs
+}
+
+/// 승률로 나눈 팟에, 플랍과 두 레인지의 넓이에 따라 조금씩 다른 보정값을 넣은 가짜 풀이.
+fn fake(spot: &SpotConfig) -> FlopResult {
+    let width = |range: &Range| {
+        let weights = range.iter().map(|(_, weight)| f64::from(weight));
+        weights.sum::<f64>() / Combo::COUNT as f64
+    };
+    let board: f64 = spot.board.iter().map(|card| f64::from(card.rank())).sum();
+    let factor = 0.8 + 0.002 * board + 0.1 * width(&spot.ip_range) - 0.05 * width(&spot.oop_range);
+    let pairs = pairs(&spot.board);
+    let values = ClassValues::from_fn(
+        Player::Ip,
+        spot.starting_pot,
+        spot.effective_stack,
+        |ip, oop| {
+            let pairs = pairs[ip.index() * CLASSES + oop.index()];
+            let equity = all_in_matchup(ip, oop).equity();
+            let share = equity / (equity + factor * (1.0 - equity));
+            ClassPairValue {
+                pairs,
+                ev: (pairs > 0).then_some(share * spot.starting_pot),
+            }
+        },
+    );
+    FlopResult {
+        values,
+        exploitability: spot.target_exploitability * 0.9,
+        iterations: 70,
+        seconds: 1.5,
+    }
+}
+
+/// 가짜 풀이로 되풀이한다. `limit`번 푼 다음에는 실패한다. 결과와 푼 횟수를 돌려준다.
+fn run(
+    config: &IterationConfig,
+    folder: &Path,
+    limit: usize,
+) -> (Result<IterationReport, IterationError>, usize) {
+    let mut solved = 0;
+    let report = iterate(
+        config,
+        folder,
+        |spot| {
+            if solved == limit {
+                return Err(FlopValueError::InvalidMinWeight(-1.0));
+            }
+            solved += 1;
+            Ok(fake(spot))
+        },
+        |_| {},
+    );
+    (report, solved)
+}
+
+/// 걸린 시간을 빼고 비트까지 같은지 본다.
+#[track_caller]
+fn assert_same(a: &IterationReport, b: &IterationReport) {
+    assert_eq!(a.rounds, b.rounds);
+    assert_eq!(a.converged, b.converged);
+    assert_eq!(a.solution.iterations, b.solution.iterations);
+    assert!(a.solution.strategy == b.solution.strategy);
+    assert!(a.solution.values == b.solution.values);
+    assert!(a.flop_values == b.flop_values);
+    assert!(a.check == b.check);
+}
+
+#[test]
+fn a_run_cut_anywhere_ends_the_same() {
+    let config = config();
+    let whole = Folder::new("whole");
+    let (expected, total) = run(&config, &whole.0, usize::MAX);
+    let expected = expected.unwrap();
+    assert!(expected.converged);
+    assert!(expected.check.is_some());
+    let rounds = expected.rounds.len();
+    assert!(rounds >= 2, "레인지가 바뀌는 바퀴가 있어야 한다");
+    assert_eq!(total, rounds * 8 + 12);
+
+    // 첫 바퀴의 가운데, 바퀴 사이, 다음 바퀴의 가운데, 되풀이와 확인 사이, 확인의 가운데.
+    let cuts = [3, 8, 11, rounds * 8, rounds * 8 + 5];
+    let folder = Folder::new("cut");
+    let mut done = 0;
+    for cut in cuts {
+        let (stopped, solved) = run(&config, &folder.0, cut - done);
+        assert!(matches!(stopped, Err(IterationError::Flop(_))));
+        done += solved;
+        assert_eq!(done, cut);
+    }
+    let (resumed, solved) = run(&config, &folder.0, usize::MAX);
+    assert_eq!(done + solved, total, "저장한 플랍을 다시 풀었다");
+    assert_same(&resumed.unwrap(), &expected);
+
+    // 모두 저장돼 있으면 하나도 풀지 않는다.
+    let (again, solved) = run(&config, &folder.0, 0);
+    assert_eq!(solved, 0);
+    assert_same(&again.unwrap(), &expected);
+}
+
+/// 저장된 파일 전체.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn results_for_another_spot_are_refused() {
+    let folder = Folder::new("different");
+    let _ = run(&config(), &folder.0, 8);
+    let changes: [fn(&mut IterationConfig); 6] = [
+        |config| config.min_weight = 0.0001,
+        |config| config.flop_target = 0.0015,
+        |config| config.flop_target_bb = 0.001,
+        |config| config.flop_max_iterations = 100,
+        |config| config.starting_stack = 20.0,
+        // 레인지만 달라진다.
+        |config| config.oop_factor = 0.9,
+    ];
+    for change in changes {
+        let mut other = config();
+        change(&mut other);
+        let (report, solved) = run(&other, &folder.0, usize::MAX);
+        assert!(matches!(
+            report,
+            Err(IterationError::Store(FlopStoreError::DifferentSpot(_)))
+        ));
+        assert_eq!(solved, 0);
+    }
+    // 스레드 수는 결과를 바꾸지 않는다.
+    let threads = IterationConfig {
+        threads: 3,
+        ..config()
+    };
+    let (_, solved) = run(&threads, &folder.0, 0);
+    assert_eq!(solved, 0);
+}
+
+#[test]
+fn damaged_files_are_refused_and_unfinished_ones_ignored() {
+    let folder = Folder::new("damaged");
+    let _ = run(&config(), &folder.0, 8);
+    let saved = files(&folder.0);
+    assert_eq!(saved.len(), 8);
+    let whole = fs::read(&saved[0]).unwrap();
+    let mut flipped = whole.clone();
+    flipped[whole.len() / 2] ^= 1;
+    for damaged in [&flipped[..], &whole[..whole.len() - 1], &whole[..40], b""] {
+        fs::write(&saved[0], damaged).unwrap();
+        let (report, _) = run(&config(), &folder.0, 0);
+        match report {
+            Err(IterationError::Store(FlopStoreError::Damaged(path))) => {
+                assert_eq!(path, saved[0]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // 쓰다가 멈춘 파일만 남아 있으면 그 플랍을 다시 푼다.
+    fs::rename(&saved[0], saved[0].with_extension("tmp")).unwrap();
+    let (_, solved) = run(&config(), &folder.0, 1);
+    assert_eq!(solved, 1);
+    assert_eq!(fs::read(&saved[0]).unwrap(), whole);
+}
+
+#[test]
+fn stopping_without_settling_is_reported() {
+    let folder = Folder::new("unsettled");
+    let config = IterationConfig {
+        max_rounds: 2,
+        max_ev_change: 0.0,
+        ..config()
+    };
+    let (report, solved) = run(&config, &folder.0, usize::MAX);
+    let report = report.unwrap();
+    assert!(!report.converged);
+    assert!(report.check.is_none());
+    assert_eq!(report.rounds.len(), 2);
+    assert_eq!(solved, 16);
+    assert_eq!(report.rounds[0].flops.seconds, 8.0 * 1.5);
+}
+
+#[test]
+fn events_count_down_the_remaining_work() {
+    let folder = Folder::new("events");
+    let config = IterationConfig {
+        max_rounds: 1,
+        ..config()
+    };
+    let _ = run(&config, &folder.0, 3);
+    let mut sizes = Vec::new();
+    let mut loaded_count = 0;
+    let mut left = 0;
+    let mut rounds = 0;
+    iterate(
+        &config,
+        &folder.0,
+        |spot| Ok(fake(spot)),
+        |event| match event {
+            IterationEvent::FlopDone {
+                done,
+                total,
+                loaded,
+                memory_bytes,
+                remaining,
+                ..
+            } => {
+                sizes.push(memory_bytes);
+                assert_eq!((done, total), (sizes.len(), 8));
+                loaded_count += usize::from(loaded);
+                let now: u64 = remaining.iter().map(|&(_, bytes)| bytes).sum();
+                assert!(done == 1 || now + memory_bytes == left);
+                left = now;
+            }
+            IterationEvent::RoundDone(round) => {
+                assert_eq!(round.round, 1);
+                rounds += 1;
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!((loaded_count, left, rounds), (3, 0, 1));
+    assert!(
+        sizes.is_sorted_by(|a, b| a >= b),
+        "큰 것부터 푼다: {sizes:?}"
+    );
+}
+
+#[test]
+fn rare_flops_and_missed_targets_are_reported() {
+    // 승률로 어림하면 10bb에서 SB가 2bb로 올리는 일이 없다.
+    let folder = Folder::new("rare");
+    let config = IterationConfig {
+        starting_stack: 10.0,
+        preflop: PreflopSolveConfig::default(),
+        max_rounds: 1,
+        ..config()
+    };
+    let report = iterate(
+        &config,
+        &folder.0,
+        |spot| {
+            let missed = spot.starting_pot == 2.0 && spot.board[0].rank() == 11;
+            Ok(FlopResult {
+                exploitability: if missed { 0.02 } else { 0.0001 },
+                ..fake(spot)
+            })
+        },
+        |_| {},
+    )
+    .unwrap();
+    let flops = &report.rounds[0].flops;
+    let rare: Vec<&str> = flops.rare.iter().map(|rare| rare.path.as_str()).collect();
+    assert_eq!(rare, ["raise2bb/call", "raise2bb/raise6bb/call"]);
+    let missed: Vec<_> = flops
+        .missed
+        .iter()
+        .map(|missed| (missed.path.as_str(), missed.flop.cards[0].to_string()))
+        .collect();
+    assert_eq!(missed, [("limp/check", "Ks".to_string())]);
+}
+
+/// 모든 클래스가 같은 빈도이고, 적지 않은 결정에서는 첫 행동만 하는 전략.
+fn strategy(game: &PreflopGame, chosen: &[(&str, &[f64])]) -> PreflopStrategy {
+    let frequencies = game.decisions().iter().map(|decision| {
+        let first = |action: usize| if action == 0 { 1.0 } else { 0.0 };
+        let found = chosen.iter().find(|(path, _)| *path == decision.path);
+        (0..decision.actions.len())
+            .map(|action| [found.map_or(first(action), |(_, f)| f[action]); CLASSES])
+            .collect()
+    });
+    PreflopStrategy {
+        frequencies: frequencies.collect(),
+    }
+}
+
+fn flat(limp_check: f64) -> FlopValues {
+    let mut values = FlopValues::new();
+    for entry in FlopEntry::ALL {
+        let value = if entry == FlopEntry::LimpCheck {
+            limp_check
+        } else {
+            1.0
+        };
+        values.insert(entry, FlopValueTable::from_fn(|_, _| value));
+    }
+    values
+}
+
+#[test]
+fn the_ev_change_matches_a_hand_calculation() {
+    let game = PreflopGame::new(25.0, &PreflopActions::default()).unwrap();
+    let change = |before: &[(&str, &[f64])], after: &[(&str, &[f64])]| {
+        let before = game.evaluate(&flat(1.0), &strategy(&game, before)).unwrap();
+        let after = game.evaluate(&flat(1.36), &strategy(&game, after)).unwrap();
+        average_ev_change(&before, &after)
+    };
+    // SB는 언제나 림프하고 BB는 언제나 체크한다. 림프-체크의 가치가 0.36bb 오르면 SB의 네 행동 중
+    // 림프의 EV만 0.36, BB의 세 행동 중 체크의 EV만 -0.36 바뀐다. 두 결정 모두 언제나 온다.
+    let limp: &[(&str, &[f64])] = &[("", &[0.0, 1.0, 0.0, 0.0])];
+    let expected = (0.36 / 4.0 + 0.36 / 3.0) / 2.0;
+    assert!((change(limp, limp) - expected).abs() < 1e-12);
+    // 절반만 림프하면 BB의 결정은 절반의 무게다. 무게는 바뀐 뒤의 전략으로 잰다.
+    let half: &[(&str, &[f64])] = &[("", &[0.5, 0.5, 0.0, 0.0])];
+    let expected = (0.36 / 4.0 + 0.5 * 0.36 / 3.0) / 1.5;
+    assert!((change(limp, half) - expected).abs() < 1e-12);
+}
+
+/// 가치표가 그대로면, 프리플랍을 더 깊이 풀어도 평균 EV는 멈추는 기준보다 훨씬 적게 바뀐다. 40bb에서
+/// 가장 많이 바뀐다.
+#[test]
+fn preflop_solving_noise_is_far_below_the_limit() {
+    let config = IterationConfig::default();
+    let game = PreflopGame::new(40.0, &config.actions).unwrap();
+    let values = game.equity_flop_values(config.oop_factor).unwrap();
+    let deeper = PreflopSolveConfig {
+        target_exploitability: config.preflop.target_exploitability / 3.0,
+        ..config.preflop.clone()
+    };
+    let solve = |config| game.solve(&values, config).unwrap().values;
+    let change = average_ev_change(&solve(&config.preflop), &solve(&deeper));
+    assert!(change < config.max_ev_change / 10.0, "{change}");
+}
+
+#[test]
+fn the_check_measures_the_strategy_on_the_other_flops() {
+    let folder = Folder::new("check");
+    let config = config();
+    let report = run(&config, &folder.0, usize::MAX).0.unwrap();
+    let check = report.check.unwrap();
+    let game = PreflopGame::new(25.0, &config.actions).unwrap();
+    let mut values = FlopValues::new();
+    for (start, reach) in game.flops().iter().zip(&report.solution.values.flops) {
+        let solved: Vec<_> = config
+            .check_flops
+            .iter()
+            .map(|flop| {
+                let spot =
+                    gto_solver::flop_value_spot(start, &reach.sb, &reach.bb, flop.cards, 0.00001);
+                (flop.weight, fake(&spot.unwrap()).values)
+            })
+            .collect();
+        values.insert(start.entry, FlopValueTable::from_flops(&solved).unwrap());
+    }
+    let expected = game.evaluate(&values, &report.solution.strategy).unwrap();
+    assert!(check.values == expected);
+    let lost = (expected.sb_best_response_ev + expected.bb_best_response_ev) / 2.0;
+    assert!((check.loss_bb - lost).abs() < 1e-12);
+    assert!(lost > 0.0);
+}
+
+#[test]
+fn the_work_lists_every_flop_and_its_target() {
+    let work = iteration_work(&config()).unwrap();
+    let found: Vec<_> = work
+        .iter()
+        .map(|work| (work.flop.path.as_str(), work.target))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("limp/check", 0.005),
+            ("limp/raise3bb/call", 0.01 / 6.0),
+            ("raise2bb/call", 0.0025),
+            ("raise2bb/raise6bb/call", 0.01 / 12.0),
+        ]
+    );
+    for work in &work {
+        assert!(work.largest_bytes < work.round_bytes);
+        assert!(work.largest_bytes < work.check_bytes);
+    }
+}
+
+/// 하나라도 빠지면 플랍을 다 푼 다음에야 가치표를 만들지 못한다.
+#[test]
+fn the_representative_flops_cover_every_pair_of_classes() {
+    for list in [FlopList::Thirty, FlopList::Hundred] {
+        let mut total = vec![0; CLASSES * CLASSES];
+        for flop in representative_flops(list) {
+            for (total, count) in total.iter_mut().zip(pairs(&flop.cards)) {
+                *total += count;
+            }
+        }
+        assert!(total.iter().all(|&total| total > 0));
+    }
+}
+
+#[test]
+fn wrong_settings_are_refused() {
+    let folder = Folder::new("settings");
+    let refused = |change: fn(&mut IterationConfig)| {
+        let mut config = config();
+        change(&mut config);
+        run(&config, &folder.0, 0).0.unwrap_err()
+    };
+    assert!(matches!(
+        refused(|c| c.flops.clear()),
+        IterationError::NoFlops
+    ));
+    assert!(matches!(
+        refused(|c| c.max_rounds = 0),
+        IterationError::ZeroMaxRounds
+    ));
+    for change in [(|c| c.flop_target = 0.0) as fn(&mut IterationConfig), |c| {
+        c.flop_target_bb = f64::NAN
+    }] {
+        assert!(matches!(
+            refused(change),
+            IterationError::InvalidFlopTarget(_)
+        ));
+    }
+    assert!(matches!(
+        refused(|c| c.max_ev_change = -1.0),
+        IterationError::InvalidMaxEvChange(_)
+    ));
+    assert!(matches!(
+        refused(|c| c.starting_stack = 0.0),
+        IterationError::Preflop(_)
+    ));
+    assert!(!folder.0.exists());
+}
+
+#[test]
+fn a_solved_flop_carries_the_class_values_of_the_ip() {
+    let spot = SpotConfig {
+        board: parse_cards("Ks7d2c9hJd").unwrap(),
+        oop_range: "AA,KJo,76s".parse().unwrap(),
+        ip_range: "QQ,AKs,A5o".parse().unwrap(),
+        starting_pot: 4.0,
+        effective_stack: 8.0,
+        ..SpotConfig::default()
+    };
+    let result = solve_flop(&spot).unwrap();
+    let solution = solve(&spot).unwrap();
+    assert!(result.values == solution.class_values(Player::Ip));
+    assert_eq!(result.exploitability, solution.exploitability());
+    assert_eq!(result.iterations, solution.iterations());
+    assert!(result.seconds > 0.0);
+}
