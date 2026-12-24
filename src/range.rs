@@ -26,6 +26,17 @@ pub struct Range {
 }
 
 impl Range {
+    /// 클래스마다 같은 가중치(0~1)를 준 레인지.
+    pub(crate) fn from_classes(weight: impl Fn(HandClass) -> f32) -> Range {
+        let mut range = Range::default();
+        for class in HandClass::all() {
+            for combo in class.combos() {
+                range.weights[combo.index()] = weight(class);
+            }
+        }
+        range
+    }
+
     /// 레인지에 없는 콤보는 0이다.
     pub fn weight(&self, combo: Combo) -> f32 {
         self.weights[combo.index()]

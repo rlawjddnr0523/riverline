@@ -7,9 +7,10 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::board::{Board, unseen};
 use crate::card::{Card, CardSet};
+use crate::class_values::{ClassValues, class_values};
 use crate::combo::Combo;
 use crate::dcfr::{self, Discount, Pass};
-use crate::exploitability::{Play, exploitability, node_values};
+use crate::exploitability::{Play, exploitability, node_values, street_values};
 use crate::memory;
 use crate::spot::{Player, Spot, SpotConfig, SpotError};
 use crate::symmetry::Suits;
@@ -134,7 +135,7 @@ pub fn solve_observed(
         iterations,
         solve_time: started.elapsed(),
         iteration_time: update_time / iterations,
-        peak_memory_bytes: memory::peak_bytes(),
+        peak_memory_bytes: memory::peak_memory_bytes(),
     })
 }
 
@@ -415,14 +416,73 @@ impl Solution {
         }
     }
 
+    /// 루트에서 두 플레이어가 평균 전략을 쓸 때, 핸드 클래스 쌍마다의 `player`의 값. 시작 레인지의
+    /// 가중치는 전략을 푸는 데만 쓰이고 이 평균에는 들어가지 않는다.
+    ///
+    /// 모든 콤보가 든 플랍에서 반복 열 번쯤의 시간이 걸린다.
+    pub fn class_values(&self, player: Player) -> ClassValues {
+        let spot = &self.spot;
+        self.pool.install(|| {
+            class_values(
+                self.root_view(),
+                &self.layout,
+                spot.board,
+                player,
+                spot.starting_pot,
+                spot.stack * spot.starting_pot,
+            )
+        })
+    }
+
+    /// 루트에서 `player`의 콤보마다의 기대값과, 상대의 평균 전략을 가장 잘 공략할 때의 기대값.
+    /// 레인지에 적은 순서이고 보드와 겹치는 콤보는 없다.
+    ///
+    /// exploitability는 가중치가 작은 콤보의 손해를 거의 반영하지 않는다. 그런 콤보의 전략이
+    /// 충분히 수렴했는지는 여기서 두 값의 차이로 본다.
+    pub fn root_evs(&self, player: Player) -> Vec<RootEv> {
+        let root = self.root_view();
+        let width = self.layout.width(player);
+        let opponent_reach = self.spot.initial_reach(&self.layout, player.opponent());
+        let mut compatible = zeros(width);
+        root.board
+            .compatible_reach(player, &opponent_reach, &mut compatible);
+        let [average, best] = [Play::Average, Play::BestResponse].map(|play| {
+            let mut values = zeros(width);
+            self.pool
+                .install(|| street_values(root, player, play, &opponent_reach, &mut values));
+            values
+        });
+        let range = self.spot.range(player).iter();
+        range
+            .zip(self.layout.slots(player))
+            .map(|(&(combo, weight), &slot)| {
+                let against = compatible[slot];
+                let ev = |values: &[f64]| {
+                    (against > 0.0).then(|| (values[slot] / against + 0.5) * self.spot.starting_pot)
+                };
+                RootEv {
+                    combo,
+                    weight,
+                    opponent_reach: against,
+                    ev: ev(&average),
+                    best_response_ev: ev(&best),
+                }
+            })
+            .collect()
+    }
+
+    fn root_view(&self) -> View<'_> {
+        View {
+            street: &self.street,
+            board: &self.board,
+            tables: &self.tables,
+        }
+    }
+
     fn start(&self) -> Location<'_> {
         let players = [Player::Oop, Player::Ip];
         Location {
-            street: View {
-                street: &self.street,
-                board: &self.board,
-                tables: &self.tables,
-            },
+            street: self.root_view(),
             node: &self.street.root,
             cards: self.spot.board,
             suits: Suits::UNCHANGED,
@@ -561,6 +621,22 @@ impl Location<'_> {
         }
         self.node = &decision.children[index];
     }
+}
+
+/// 루트에서 본 콤보 하나의 기대값(칩). 기준은 [`ComboStrategy::ev`]와 같다.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RootEv {
+    pub combo: Combo,
+    /// 시작 레인지의 가중치.
+    pub weight: f32,
+    /// 이 콤보와 카드가 겹치지 않는 상대 콤보의 가중치 합. 콤보들의 평균을 낼 때 `weight`와 함께
+    /// 곱한다.
+    pub opponent_reach: f64,
+    /// 두 플레이어가 평균 전략을 쓸 때. 맞붙을 상대 콤보가 없으면 `None`이다.
+    pub ev: Option<f64>,
+    /// 상대는 평균 전략을 쓰고 이 콤보만 언제나 가장 좋은 행동을 고를 때. `None`의 조건은 `ev`와
+    /// 같다.
+    pub best_response_ev: Option<f64>,
 }
 
 /// 결정 노드 하나의 결과. 콤보는 이 노드에서 행동하는 플레이어의 것이다.

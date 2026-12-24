@@ -62,6 +62,14 @@ impl End {
     pub(crate) fn reach<'a>(&self, player: Player, reaches: Rows<'a>) -> &'a [f64] {
         reaches.row(self.reaches[player.index()])
     }
+
+    /// 핸드가 끝나는 곳이면 그 종료 노드, 다음 카드가 깔리는 곳이면 `None`.
+    pub(crate) fn terminal(&self) -> Option<Terminal> {
+        match self.kind {
+            EndKind::Terminal(terminal) => Some(terminal),
+            EndKind::Chance(_) => None,
+        }
+    }
 }
 
 impl Routes {
@@ -105,6 +113,11 @@ impl Routes {
             Node::Terminal(terminal) => EndKind::Terminal(*terminal),
         };
         self.ends.push(End { kind, reaches });
+    }
+
+    /// 자식을 차례로 따라가며 만나는 순서다.
+    pub(crate) fn ends(&self) -> &[End] {
+        &self.ends
     }
 
     /// 다음 카드가 깔리는 끝 지점들의 순번.

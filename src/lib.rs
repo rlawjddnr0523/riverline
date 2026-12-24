@@ -5,12 +5,14 @@
 mod all_in;
 mod board;
 mod card;
+mod class_values;
 mod combo;
 mod dcfr;
 mod evaluator;
 mod exploitability;
 mod flop_equity;
 mod flop_search;
+mod flop_values;
 mod hand_class;
 mod memory;
 mod node_path;
@@ -28,13 +30,18 @@ mod values;
 
 pub use all_in::{AllInMatchup, all_in_matchup, compute_all_in_table};
 pub use card::{Card, CardSet, ParseCardError, parse_cards};
+pub use class_values::{ClassPairValue, ClassValues};
 pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
 pub use flop_equity::{FlopEquities, FlopMatchup, canonical_flops};
 pub use flop_search::{
     FlopError, FlopSearch, SelectedFlop, flop_error, optimize_flop_weights, select_flops,
 };
+pub use flop_values::{
+    DEFAULT_MIN_WEIGHT, FLOP_VALUE_MEMORY_LIMIT, FlopValueError, flop_value_spot,
+};
 pub use hand_class::{HandClass, ParseHandClassError};
+pub use memory::peak_memory_bytes;
 pub use node_path::check_node_path;
 pub use preflop::{
     DecisionValues, FlopEntry, FlopReach, FlopValueTable, FlopValues, PreflopAction,
@@ -48,7 +55,7 @@ pub use push_fold::{
 pub use range::{ParseRangeError, Range, RangeErrorKind};
 pub use representative_flops::{FlopList, RepresentativeFlop, representative_flops};
 pub use solution::{
-    ComboStrategy, FirstChoice, NodeStrategy, PathError, Progress, Solution, TreeEstimate,
+    ComboStrategy, FirstChoice, NodeStrategy, PathError, Progress, RootEv, Solution, TreeEstimate,
     estimate, solve, solve_observed, solve_with_progress,
 };
 pub use spot::{Player, SpotConfig, SpotError};

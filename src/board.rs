@@ -169,6 +169,19 @@ impl Board {
         own.widths[player.index()]
     }
 
+    /// 보드와 겹치지 않는 `player`의 콤보마다, 칸 번호와 두 홀카드의 카드 인덱스와 핸드 랭크가 같은
+    /// 묶음의 순번. 보드 순서이고, 리버 보드가 아니면 묶음의 순번은 모두 0이다.
+    pub(crate) fn held(&self, player: Player) -> impl Iterator<Item = (usize, [u8; 2], u32)> {
+        let ties = self.ties.iter().zip(0..);
+        let ties = ties.flat_map(move |(tie, index)| {
+            std::iter::repeat_n(index, usize::from(tie[player.index()]))
+        });
+        self.combos[player.index()]
+            .iter()
+            .zip(ties.chain(std::iter::repeat(0)))
+            .map(|(combo, tie)| (usize::from(combo.slot), combo.cards, tie))
+    }
+
     /// 칸 순서인 `player`의 값을 보드 순서로 옮긴다. 보드와 겹치는 콤보의 값은 버린다.
     pub(crate) fn to_board_order(&self, player: Player, values: &[f64]) -> Scratch {
         let combos = self.combos[player.index()].as_slice();
