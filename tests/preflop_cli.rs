@@ -119,6 +119,12 @@ fn the_iteration_can_be_sized_without_solving() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["flops"][0]["target_exploitability"], 0.0015);
 
+    let output = preflop(&["10", "--estimate", "--max-rounds", "10"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["max_rounds"], 10);
+    let expected = 10.0 * number(&json["round_seconds"]) + number(&json["check_seconds"]);
+    assert!((number(&json["max_seconds"]) - expected).abs() < 1e-6 * expected);
+
     // 그래픽카드로 풀어도 크기는 같고 시간만 준다.
     let output = preflop(&["10", "--estimate", "--gpu"]);
     let on_gpu: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -146,6 +152,10 @@ fn wrong_iteration_options_are_refused() {
         // 플랍을 풀지 않으면 목표가 뜻이 없다.
         (&["10", "--flop-target", "0.005"], 2),
         (&["10", "--gpu"], 2),
+        (&["10", "--max-rounds", "10"], 2),
+        (&["10", "--estimate", "--max-rounds"], 2),
+        (&["10", "--estimate", "--max-rounds", "0"], 1),
+        (&["10", "--estimate", "--max-rounds", "abc"], 1),
         // 0.5%를 0.5로 적은 실수.
         (&["10", "--estimate", "--flop-target", "0.5"], 1),
         (&["10", "--estimate", "--flop-target", "0"], 1),

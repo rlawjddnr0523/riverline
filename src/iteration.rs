@@ -1,6 +1,8 @@
 //! 프리플랍 풀이와 대표 플랍 풀이를 번갈아 하는 되풀이([ADR 0004]).
 //!
-//! 1. 승률로 어림한 가치표로 프리플랍을 푼다.
+//! 1. 승률로 어림한 가치표로 프리플랍을 푼다. 답은 언제나 다듬은 전략
+//!    ([`PreflopGame::solve_smoothed`])으로 구한다. 균형을 그대로 구하면 가치표가 조금만 바뀌어도
+//!    전략이 뒤집혀, 가치표가 자리를 잡은 뒤에도 바퀴마다 EV가 흔들린다.
 //! 2. 나온 레인지로 대표 플랍을 풀어 가치표를 새로 만들고, 지금까지의 바퀴에서 만든 가치표를 평균한
 //!    것으로 프리플랍을 다시 푼다. 이것이 한 바퀴다. 새 가치표만 쓰면 두 레인지가 바퀴마다 서로에게
 //!    반응하며 오가고 멈추지 않는다.
@@ -24,7 +26,7 @@ use crate::flop_values::{DEFAULT_MIN_WEIGHT, FlopValueError, flop_value_spot};
 use crate::hand_class::HandClass;
 use crate::preflop::{
     FlopEntry, FlopReach, FlopValueTable, FlopValues, PreflopActions, PreflopError, PreflopFlop,
-    PreflopGame, PreflopSolution, PreflopSolveConfig, PreflopValues,
+    PreflopGame, PreflopSolution, PreflopValues,
 };
 use crate::push_fold::STARTING_POT;
 use crate::representative_flops::{FlopList, RepresentativeFlop, representative_flops};
@@ -49,8 +51,9 @@ pub struct IterationConfig {
     pub actions: PreflopActions,
     /// 첫 가치표를 승률로 어림할 때의 보정값.
     pub oop_factor: f64,
-    /// 프리플랍 풀이를 멈추는 조건.
-    pub preflop: PreflopSolveConfig,
+    /// 프리플랍 전략을 다듬는 정도(bb).
+    /// [`PreflopGame::solve_smoothed`]의 `temperature`다.
+    pub temperature: f64,
     /// 바퀴마다 푸는 플랍.
     pub flops: Vec<RepresentativeFlop>,
     /// 멈춘 뒤 한 번만 푸는 플랍. 비어 있으면 풀지 않는다.
@@ -80,12 +83,7 @@ impl Default for IterationConfig {
             starting_stack: 0.0,
             actions: PreflopActions::default(),
             oop_factor: PreflopGame::DEFAULT_OOP_FACTOR,
-            // 기본값(0.000001)에서는 거의 오지 않는 결정의 EV가 덜 풀려, 가치표가 그대로여도 평균 EV
-            // 변화가 40bb에서 0.0025bb까지 나온다. 여기까지 풀면 0.0006bb다. 몇 초가 더 든다.
-            preflop: PreflopSolveConfig {
-                target_exploitability: 1e-7,
-                max_iterations: 200_000,
-            },
+            temperature: 0.015,
             flops: representative_flops(FlopList::Thirty).to_vec(),
             check_flops: representative_flops(FlopList::Hundred).to_vec(),
             min_weight: DEFAULT_MIN_WEIGHT,
@@ -394,7 +392,7 @@ pub fn iterate(
     };
 
     let mut flop_values = game.equity_flop_values(config.oop_factor)?;
-    let mut solution = game.solve(&flop_values, &config.preflop)?;
+    let mut solution = game.solve_smoothed(&flop_values, config.temperature)?;
     let mut rounds = Vec::new();
     let mut converged = false;
     while !converged && (rounds.len() as u32) < config.max_rounds {
@@ -407,7 +405,7 @@ pub fn iterate(
         } else {
             blend(&game, &flop_values, &new, 1.0 / f64::from(round))
         };
-        let next = game.solve(&flop_values, &config.preflop)?;
+        let next = game.solve_smoothed(&flop_values, config.temperature)?;
         let ev_change = average_ev_change(&solution.values, &next.values);
         solution = next;
         converged = ev_change <= config.max_ev_change;

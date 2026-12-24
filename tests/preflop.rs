@@ -3,9 +3,9 @@
 //! 기대값은 손으로 계산하거나, 구현과 다르게 콤보 쌍을 하나씩 도는 계산으로 구한다.
 
 use gto_solver::{
-    Combo, DecisionValues, FlopEntry, FlopValueTable, FlopValues, HandClass, PreflopActions,
-    PreflopError, PreflopGame, PreflopPlayer, PreflopSolveConfig, PreflopStrategy, PushFoldConfig,
-    RaiseResponse, all_in_matchup, solve_push_fold,
+    Combo, DecisionValues, FlopEntry, FlopValueTable, FlopValues, HandClass, IterationConfig,
+    PreflopActions, PreflopError, PreflopGame, PreflopPlayer, PreflopSolveConfig, PreflopStrategy,
+    PushFoldConfig, RaiseResponse, all_in_matchup, solve_push_fold,
 };
 
 const CLASSES: usize = HandClass::COUNT;
@@ -694,6 +694,91 @@ fn every_stack_is_solved_to_the_target() {
     }
 }
 
+/// 모든 결정에서 빈도가 `exp(EV / temperature)`에 비례한다.
+#[test]
+fn the_smoothed_solution_mixes_actions_by_their_ev() {
+    let temperature = 0.02;
+    let game = game(25.0);
+    let values = game.equity_flop_values(0.85).unwrap();
+    let solution = game.solve_smoothed(&values, temperature).unwrap();
+    for (decision, frequencies) in solution
+        .values
+        .decisions
+        .iter()
+        .zip(&solution.strategy.frequencies)
+    {
+        let evs = &decision.action_evs;
+        let mut off = 0.0;
+        for class in 0..CLASSES {
+            let ev = |action: usize| evs[action][class].unwrap();
+            let best = (0..evs.len()).map(ev).fold(f64::NEG_INFINITY, f64::max);
+            let weights: Vec<f64> = (0..evs.len())
+                .map(|action| ((ev(action) - best) / temperature).exp())
+                .collect();
+            let total: f64 = weights.iter().sum();
+            for (weight, frequencies) in weights.iter().zip(frequencies) {
+                let gap = (weight / total - frequencies[class]).abs();
+                off += decision.class_reach[class] * gap;
+            }
+        }
+        assert!(off / decision.reach < 1.1e-4, "{}", off / decision.reach);
+    }
+}
+
+/// 덜 다듬을수록 균형에 가까워져 덜 공략당한다.
+#[test]
+fn less_smoothing_is_closer_to_the_equilibrium() {
+    let game = game(15.0);
+    let values = game.equity_flop_values(0.85).unwrap();
+    let exact = game.solve(&values, &target(1e-6)).unwrap().values;
+    let mut previous = f64::INFINITY;
+    for temperature in [0.04, 0.02, 0.01] {
+        let smoothed = game.solve_smoothed(&values, temperature).unwrap().values;
+        assert!(smoothed.exploitability < previous, "{temperature}");
+        assert!(smoothed.exploitability * 1.5 < temperature, "{temperature}");
+        assert_close(smoothed.sb_average_ev, exact.sb_average_ev, temperature);
+        previous = smoothed.exploitability;
+    }
+}
+
+/// 올인과 폴드만 허용하면, 정답표와 비교한 규칙(`docs/phase3-verification.md`)으로 올인·폴드 풀이와
+/// 같은 답이 나온다. 더 자주 하는 행동이 같거나, 다르면 두 행동의 EV 차이가 0.01bb 이하다. EV는
+/// 다듬은 전략끼리와 올인·폴드 풀이의 값으로 각각 잰다.
+#[test]
+fn smoothed_all_in_or_fold_agrees_with_the_push_fold_solution() {
+    for stack in [10.0, 15.0, 25.0, 40.0] {
+        let config = PushFoldConfig {
+            starting_stack: stack,
+            ..PushFoldConfig::default()
+        };
+        let exact = solve_push_fold(&config).unwrap();
+        let game = PreflopGame::new(stack, &PreflopActions::all_in_or_fold()).unwrap();
+        let temperature = IterationConfig::default().temperature;
+        let solution = game
+            .solve_smoothed(&FlopValues::new(), temperature)
+            .unwrap();
+        for class in 0..CLASSES {
+            let all_in_gap = exact.values.all_in_ev[class] - -0.5;
+            let call_gap = exact.values.call_ev[class].unwrap() - -1.0;
+            for (d, frequency, exact_gap) in [
+                (0, exact.strategy.all_in[class], all_in_gap),
+                (1, exact.strategy.call[class], call_gap),
+            ] {
+                if (solution.strategy.frequencies[d][1][class] >= 0.5) == (frequency >= 0.5) {
+                    continue;
+                }
+                let evs = &solution.values.decisions[d].action_evs;
+                let gap = evs[1][class].unwrap() - evs[0][class].unwrap();
+                assert!(gap.abs() <= 0.01, "{stack}bb {d} {class}: {gap}");
+                assert!(
+                    exact_gap.abs() <= 0.01,
+                    "{stack}bb {d} {class}: {exact_gap}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_strategy_can_be_measured_against_another_value_table() {
     let game = game(25.0);
@@ -780,6 +865,10 @@ fn bad_input_is_rejected() {
             error,
             PreflopError::InvalidTargetExploitability(_)
         ));
+    }
+    for bad in [0.0, -0.1, f64::INFINITY, f64::NAN] {
+        let error = game.solve_smoothed(&values, bad).unwrap_err();
+        assert!(matches!(error, PreflopError::InvalidTemperature(_)));
     }
     let config = PreflopSolveConfig {
         max_iterations: 0,

@@ -9,9 +9,8 @@ use gto_solver::{
     Card, ClassPairValue, ClassValues, Combo, FlopEntry, FlopList, FlopResult, FlopSolver,
     FlopStoreError, FlopValueError, FlopValueTable, FlopValues, HandClass, IterationConfig,
     IterationError, IterationEvent, IterationReport, Player, PreflopActions, PreflopGame,
-    PreflopSolveConfig, PreflopStrategy, Range, RepresentativeFlop, SpotConfig, all_in_matchup,
-    average_ev_change, iterate, iteration_work, parse_cards, representative_flops, solve,
-    solve_flop,
+    PreflopStrategy, Range, RepresentativeFlop, SpotConfig, all_in_matchup, average_ev_change,
+    iterate, iteration_work, parse_cards, representative_flops, solve, solve_flop,
 };
 
 const CLASSES: usize = HandClass::COUNT;
@@ -48,11 +47,6 @@ fn config() -> IterationConfig {
         starting_stack: 25.0,
         flops: flops(&[("Ks7d2c", 0.6), ("9h9d4c", 0.4)]),
         check_flops: flops(&[("AsTd3c", 0.5), ("8h7h5c", 0.3), ("QdQc6s", 0.2)]),
-        // 여기서 보는 것은 프리플랍 풀이의 정확도와 상관없다.
-        preflop: PreflopSolveConfig {
-            target_exploitability: 1e-4,
-            ..PreflopSolveConfig::default()
-        },
         ..IterationConfig::default()
     }
 }
@@ -380,11 +374,10 @@ fn events_count_down_the_remaining_work() {
 
 #[test]
 fn rare_flops_and_missed_targets_are_reported() {
-    // 승률로 어림하면 10bb에서 SB가 2bb로 올리는 일이 없다.
+    // 승률로 어림하면 10bb에서 SB가 2bb로 올리는 일이 드물고, BB가 6bb로 다시 올리는 일은 없다.
     let folder = Folder::new("rare");
     let config = IterationConfig {
         starting_stack: 10.0,
-        preflop: PreflopSolveConfig::default(),
         max_rounds: 1,
         ..config()
     };
@@ -403,7 +396,7 @@ fn rare_flops_and_missed_targets_are_reported() {
     .unwrap();
     let flops = &report.rounds[0].flops;
     let rare: Vec<&str> = flops.rare.iter().map(|rare| rare.path.as_str()).collect();
-    assert_eq!(rare, ["raise2bb/call", "raise2bb/raise6bb/call"]);
+    assert_eq!(rare, ["raise2bb/raise6bb/call"]);
     let missed: Vec<_> = flops
         .missed
         .iter()
@@ -458,20 +451,28 @@ fn the_ev_change_matches_a_hand_calculation() {
     assert!((change(limp, half) - expected).abs() < 1e-12);
 }
 
-/// 가치표가 그대로면, 프리플랍을 더 깊이 풀어도 평균 EV는 멈추는 기준보다 훨씬 적게 바뀐다. 40bb에서
-/// 가장 많이 바뀐다.
+/// 가치표가 조금 흔들리면 전략도 조금만 바뀐다. 균형을 그대로 구하면 같은 흔들림에도 EV가 비슷한 행동
+/// 사이에서 전략이 뒤집혀, 가치표가 바뀐 것보다 EV가 훨씬 많이 바뀐다.
 #[test]
-fn preflop_solving_noise_is_far_below_the_limit() {
+fn a_small_change_in_flop_values_moves_the_evs_a_little() {
     let config = IterationConfig::default();
-    let game = PreflopGame::new(40.0, &config.actions).unwrap();
-    let values = game.equity_flop_values(config.oop_factor).unwrap();
-    let deeper = PreflopSolveConfig {
-        target_exploitability: config.preflop.target_exploitability / 3.0,
-        ..config.preflop.clone()
-    };
-    let solve = |config| game.solve(&values, config).unwrap().values;
-    let change = average_ev_change(&solve(&config.preflop), &solve(&deeper));
-    assert!(change < config.max_ev_change / 10.0, "{change}");
+    for stack in [10.0, 15.0, 25.0, 40.0] {
+        let game = PreflopGame::new(stack, &config.actions).unwrap();
+        let values = game.equity_flop_values(config.oop_factor).unwrap();
+        // 클래스 쌍마다 -0.01~0.01bb.
+        let mut shaken = FlopValues::new();
+        for entry in FlopEntry::ALL {
+            let table = values.get(entry).unwrap();
+            let noise = |sb: HandClass, bb: HandClass| {
+                ((sb.index() * 31 + bb.index() * 17) % 201) as f64 / 10_000.0 - 0.01
+            };
+            let shake = |sb, bb| table.sb_value(sb, bb) + noise(sb, bb);
+            shaken.insert(entry, FlopValueTable::from_fn(shake));
+        }
+        let solve = |values| game.solve_smoothed(values, config.temperature).unwrap();
+        let change = average_ev_change(&solve(&values).values, &solve(&shaken).values);
+        assert!(change < config.max_ev_change / 2.0, "{stack}bb {change}");
+    }
 }
 
 #[test]
