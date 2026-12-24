@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use gto_solver::{BetSize, BetTree, SpotConfig, parse_cards, solve};
+use gto_solver::{
+    BetSize, BetTree, HandClass, PushFoldConfig, SpotConfig, parse_cards, solve, solve_push_fold,
+};
 use serde_json::{Value, json};
 
 /// 설정 파일을 임시 폴더에 쓰고 CLI를 실행한다. `name`은 테스트끼리 겹치지 않아야 한다.
@@ -285,4 +287,78 @@ fn unknown_node_path_fails_with_the_available_actions() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("check, bet50, allin"), "{stderr}");
     assert!(output.stdout.is_empty());
+}
+
+fn push_fold(stack: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_gto-solver"))
+        .args(["--push-fold", stack])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn push_fold_option_prints_every_hand_class() {
+    let output = push_fold("10");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("exploitability"), "{stderr}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let expected = solve_push_fold(&PushFoldConfig {
+        starting_stack: 10.0,
+        ..PushFoldConfig::default()
+    })
+    .unwrap();
+    let (strategy, values) = (&expected.strategy, &expected.values);
+    assert_eq!(json["starting_stack"], 10.0);
+    assert_eq!(json["exploitability"], values.exploitability);
+    assert_eq!(json["iterations"], expected.iterations);
+    assert!(json["total_seconds"].as_f64().unwrap() > 0.0);
+    assert_eq!(json["sb"]["average_ev"], values.sb_average_ev);
+    assert_eq!(json["bb"]["average_ev"], values.bb_average_ev);
+    assert_eq!(json["sb"]["actions"], json!(["fold", "allin"]));
+    assert_eq!(json["bb"]["actions"], json!(["fold", "call"]));
+    assert_eq!(
+        json["sb"]["average_frequencies"][1],
+        json!(values.average_all_in)
+    );
+    assert_eq!(
+        json["bb"]["average_frequencies"][1],
+        json!(values.average_call)
+    );
+    for player in ["sb", "bb"] {
+        let rows = json[player]["hand_classes"].as_array().unwrap();
+        assert_eq!(rows.len(), HandClass::COUNT);
+        for (i, (row, hand_class)) in rows.iter().zip(HandClass::all()).enumerate() {
+            let (frequency, evs) = if player == "sb" {
+                (strategy.all_in[i], json!([-0.5, values.all_in_ev[i]]))
+            } else {
+                (strategy.call[i], json!([-1.0, values.call_ev[i]]))
+            };
+            assert_eq!(row["hand_class"], hand_class.to_string());
+            assert_eq!(row["frequencies"], json!([1.0 - frequency, frequency]));
+            assert_eq!(row["action_evs"], evs);
+        }
+    }
+}
+
+#[test]
+fn bad_push_fold_stack_fails_with_a_reason() {
+    // (시작 스택, 오류 메시지에 있어야 하는 말)
+    let cases = [
+        ("0.9", "1bb 이상"),
+        ("-5", "1bb 이상"),
+        ("nan", "1bb 이상"),
+        ("inf", "1bb 이상"),
+        ("열", "숫자"),
+        ("", "숫자"),
+    ];
+    for (stack, expected) in cases {
+        let output = push_fold(stack);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stack}: {stderr}");
+        assert!(stderr.contains(expected), "{stack}: {stderr}");
+        assert!(output.stdout.is_empty(), "{stack}");
+    }
+    assert!(push_fold("1").status.success());
 }

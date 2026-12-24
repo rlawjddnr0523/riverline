@@ -16,7 +16,7 @@ const GAMMA: f64 = 2.0;
 pub(crate) struct Discount {
     positive_regret: f64,
     negative_regret: f64,
-    strategy: f64,
+    pub(crate) strategy: f64,
 }
 
 impl Discount {
@@ -31,6 +31,15 @@ impl Discount {
             positive_regret: ratio(ALPHA),
             negative_regret: ratio(BETA),
             strategy: (previous / (previous + 1.0)).powf(GAMMA),
+        }
+    }
+
+    /// 누적 regret이 `previous`일 때 곱하는 계수.
+    pub(crate) fn regret_factor(self, previous: f64) -> f64 {
+        if previous > 0.0 {
+            self.positive_regret
+        } else {
+            self.negative_regret
         }
     }
 }
@@ -151,11 +160,7 @@ fn accumulate(
     for (row, values) in regrets.zip(action_values.chunks_exact(width)) {
         for (regret, &slot) in row.iter_mut().zip(slots) {
             let previous = f64::from(*regret);
-            let factor = if previous > 0.0 {
-                discount.positive_regret
-            } else {
-                discount.negative_regret
-            };
+            let factor = discount.regret_factor(previous);
             *regret = (previous * factor + values[slot] - node_values[slot]) as f32;
         }
     }

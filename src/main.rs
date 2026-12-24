@@ -1,4 +1,4 @@
-//! JSON 설정 파일의 스팟을 풀어 결과를 JSON으로 출력하는 CLI.
+//! JSON 설정 파일의 스팟이나 올인·폴드 게임을 풀어 결과를 JSON으로 출력하는 CLI.
 //!
 //! 여기서는 JSON 변환만 하고, 로직은 모두 라이브러리에 둔다.
 
@@ -11,8 +11,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gto_solver::{
-    BetSize, BetTree, NodeStrategy, Player, Solution, SpotConfig, TreeEstimate, estimate,
-    parse_cards, solve_observed,
+    Action, BetSize, BetTree, HandClass, NodeStrategy, Player, PushFoldConfig, PushFoldSolution,
+    PushFoldValues, Solution, SpotConfig, TreeEstimate, estimate, parse_cards, solve_observed,
+    solve_push_fold,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,16 +25,17 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let is_option = |arg: &OsString| arg.to_string_lossy().starts_with("--");
-    let (path, output) = match args.as_slice() {
-        [option, path] if option == "--estimate" => (path, Output::Estimate),
+    let result = match args.as_slice() {
+        [option, stack] if option == "--push-fold" => run_push_fold(&stack.to_string_lossy()),
+        [option, path] if option == "--estimate" => run(Path::new(path), Output::Estimate),
         [option, node, path] if option == "--node" => match node.to_str() {
-            Some(node) => (path, Output::Node(node)),
+            Some(node) => run(Path::new(path), Output::Node(node)),
             None => return usage(),
         },
-        [path] if !is_option(path) => (path, Output::Root),
+        [path] if !is_option(path) => run(Path::new(path), Output::Root),
         _ => return usage(),
     };
-    match run(Path::new(path), output) {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("오류: {error}");
@@ -54,6 +56,7 @@ enum Output<'a> {
 
 fn usage() -> ExitCode {
     eprintln!("사용법: gto-solver [--estimate | --node <액션 경로>] <설정 파일.json>");
+    eprintln!("        gto-solver --push-fold <시작 스택(bb)>");
     ExitCode::from(2)
 }
 
@@ -80,6 +83,24 @@ fn run(path: &Path, output: Output) -> Result<(), Box<dyn Error>> {
         Output::Node(node) => print_json(&NodeJson::from(solution.node_at(node)?)),
         _ => print_json(&OutputJson::new(&solution, &tree)),
     }
+}
+
+/// 시작 스택이 `stack`bb인 2인 올인·폴드 게임을 푼다.
+fn run_push_fold(stack: &str) -> Result<(), Box<dyn Error>> {
+    let starting_stack = stack
+        .parse()
+        .map_err(|_| format!("시작 스택은 숫자(bb)여야 합니다: '{stack}'"))?;
+    let solution = solve_push_fold(&PushFoldConfig {
+        starting_stack,
+        ..PushFoldConfig::default()
+    })?;
+    let _ = writeln!(
+        std::io::stderr(),
+        "반복 {}: exploitability {:.6}% (시작 팟 대비)",
+        solution.iterations,
+        solution.values.exploitability * 100.0
+    );
+    print_json(&PushFoldJson::new(starting_stack, &solution))
 }
 
 /// 풀이를 시작하기 전에 트리 크기를 표준 오류에 알린다.
@@ -301,4 +322,86 @@ impl From<NodeStrategy> for NodeJson {
                 .collect(),
         }
     }
+}
+
+#[derive(Serialize)]
+struct PushFoldJson {
+    /// 두 플레이어의 시작 스택(bb).
+    starting_stack: f64,
+    /// 시작 팟(1.5bb) 대비 비율.
+    exploitability: f64,
+    iterations: u32,
+    total_seconds: f64,
+    sb: PushFoldPlayerJson,
+    /// 올인을 받았을 때의 결정이다.
+    bb: PushFoldPlayerJson,
+}
+
+/// EV는 모두 핸드를 시작할 때의 칩을 0으로 둔 손익(bb)이다.
+#[derive(Serialize)]
+struct PushFoldPlayerJson {
+    /// 모든 핸드의 평균 손익. BB는 SB가 폴드한 핸드도 포함한다.
+    average_ev: f64,
+    actions: [String; 2],
+    /// `actions`와 같은 순서다.
+    average_frequencies: [f64; 2],
+    hand_classes: Vec<HandClassJson>,
+}
+
+#[derive(Serialize)]
+struct HandClassJson {
+    hand_class: String,
+    /// `actions`와 같은 순서다.
+    frequencies: [f64; 2],
+    /// `actions`와 같은 순서다. 상대가 올인하는 일이 없으면 콜의 EV는 `null`이다.
+    action_evs: [Option<f64>; 2],
+}
+
+impl PushFoldJson {
+    fn new(starting_stack: f64, solution: &PushFoldSolution) -> PushFoldJson {
+        let (strategy, values) = (&solution.strategy, &solution.values);
+        PushFoldJson {
+            starting_stack,
+            exploitability: values.exploitability,
+            iterations: solution.iterations,
+            total_seconds: solution.solve_time.as_secs_f64(),
+            sb: PushFoldPlayerJson {
+                average_ev: values.sb_average_ev,
+                actions: [Action::Fold, Action::AllIn].map(|action| action.to_string()),
+                average_frequencies: with_fold(values.average_all_in),
+                hand_classes: hand_classes(
+                    &strategy.all_in,
+                    PushFoldValues::SB_FOLD_EV,
+                    &values.all_in_ev.map(Some),
+                ),
+            },
+            bb: PushFoldPlayerJson {
+                average_ev: values.bb_average_ev,
+                actions: [Action::Fold, Action::Call].map(|action| action.to_string()),
+                average_frequencies: with_fold(values.average_call),
+                hand_classes: hand_classes(
+                    &strategy.call,
+                    PushFoldValues::BB_FOLD_EV,
+                    &values.call_ev,
+                ),
+            },
+        }
+    }
+}
+
+/// 폴드하지 않는 빈도를 `[폴드, 나머지 행동]`으로 바꾼다.
+fn with_fold(frequency: f64) -> [f64; 2] {
+    [1.0 - frequency, frequency]
+}
+
+fn hand_classes(frequencies: &[f64], fold_ev: f64, evs: &[Option<f64>]) -> Vec<HandClassJson> {
+    HandClass::all()
+        .zip(frequencies)
+        .zip(evs)
+        .map(|((hand_class, &frequency), &ev)| HandClassJson {
+            hand_class: hand_class.to_string(),
+            frequencies: with_fold(frequency),
+            action_evs: [Some(fold_ev), ev],
+        })
+        .collect()
 }
