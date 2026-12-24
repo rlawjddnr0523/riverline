@@ -14,6 +14,8 @@ mod flop_equity;
 mod flop_search;
 mod flop_store;
 mod flop_values;
+#[cfg(all(windows, feature = "gpu"))]
+pub mod gpu;
 mod hand_class;
 mod iteration;
 mod memory;

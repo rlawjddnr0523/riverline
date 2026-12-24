@@ -35,13 +35,13 @@ pub(crate) struct Routes {
 }
 
 /// 액션을 둘 이상 고를 수 있는 지점.
-struct Choice {
+pub(crate) struct Choice {
     /// 여기까지 온 도달 확률이 몇 번째 배열인지.
-    from: usize,
+    pub(crate) from: usize,
     /// 액션마다, 그 뒤의 도달 확률이 몇 번째 배열인지.
-    to: Range<usize>,
+    pub(crate) to: Range<usize>,
     /// 액션마다, 누적값의 몇 번째 행을 쓰는지.
-    rows: Range<usize>,
+    pub(crate) rows: Range<usize>,
 }
 
 pub(crate) struct End {
@@ -113,6 +113,23 @@ impl Routes {
             Node::Terminal(terminal) => EndKind::Terminal(*terminal),
         };
         self.ends.push(End { kind, reaches });
+    }
+
+    /// `player`의 도달 확률 배열의 수. 첫 번째는 출발하는 노드의 것이다.
+    #[cfg(all(windows, feature = "gpu"))]
+    pub(crate) fn reach_count(&self, player: Player) -> usize {
+        self.reaches[player.index()]
+    }
+
+    #[cfg(all(windows, feature = "gpu"))]
+    pub(crate) fn choices(&self, player: Player) -> &[Choice] {
+        &self.choices[player.index()]
+    }
+
+    /// `hero`의 가치를 구할 때, 끝 지점들을 나란히 계산하는 순서.
+    #[cfg(all(windows, feature = "gpu"))]
+    pub(crate) fn lanes(&self, hero: Player) -> &[Lane] {
+        &self.lanes[hero.index()]
     }
 
     /// 자식을 차례로 따라가며 만나는 순서다.

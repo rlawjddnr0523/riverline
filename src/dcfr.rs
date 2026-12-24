@@ -15,8 +15,8 @@ const GAMMA: f64 = 2.0;
 /// 새 값을 더하기 전에 이전 누적값에 곱하는 할인 계수.
 #[derive(Clone, Copy)]
 pub(crate) struct Discount {
-    positive_regret: f64,
-    negative_regret: f64,
+    pub(crate) positive_regret: f64,
+    pub(crate) negative_regret: f64,
     pub(crate) strategy: f64,
 }
 
@@ -135,18 +135,18 @@ pub(crate) fn update(
 }
 
 /// 한 스트리트의 끝 지점들에서 올라오며 누적값을 갱신한다. 배열은 모두 그 보드의 순서다.
-struct Climb<'a> {
-    hero: Player,
-    discount: Discount,
-    regrets: &'a mut [f32],
-    strategy_sums: &'a mut [f32],
+pub(crate) struct Climb<'a> {
+    pub(crate) hero: Player,
+    pub(crate) discount: Discount,
+    pub(crate) regrets: &'a mut [f32],
+    pub(crate) strategy_sums: &'a mut [f32],
     /// 끝 지점들의 가치 중 아직 만나지 않은 것.
-    ends: ChunksExact<'a, f64>,
+    pub(crate) ends: ChunksExact<'a, f64>,
 }
 
 impl<'a> Climb<'a> {
     /// `node`에서 갱신하는 플레이어의 콤보별 가치를 `out`에 쓴다.
-    fn node_values(&mut self, node: &Node, hero_reach: &[f64], out: &mut [f64]) {
+    pub(crate) fn node_values(&mut self, node: &Node, hero_reach: &[f64], out: &mut [f64]) {
         let decision = match node {
             Node::Decision(decision) => decision,
             Node::Chance(_) | Node::Terminal(_) => return out.copy_from_slice(self.next_end()),
