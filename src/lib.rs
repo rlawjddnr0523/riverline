@@ -12,6 +12,7 @@ mod exploitability;
 mod hand_class;
 mod memory;
 mod node_path;
+mod preflop;
 mod push_fold;
 mod range;
 mod solution;
@@ -26,6 +27,11 @@ pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
 pub use hand_class::{HandClass, ParseHandClassError};
 pub use node_path::check_node_path;
+pub use preflop::{
+    DecisionValues, FlopEntry, FlopReach, FlopValueTable, FlopValues, PreflopAction,
+    PreflopActions, PreflopDecision, PreflopError, PreflopFlop, PreflopGame, PreflopPlayer,
+    PreflopSolution, PreflopSolveConfig, PreflopStrategy, PreflopValues, RaiseResponse,
+};
 pub use push_fold::{
     PushFoldConfig, PushFoldError, PushFoldSolution, PushFoldStrategy, PushFoldValues,
     evaluate_push_fold, solve_push_fold,

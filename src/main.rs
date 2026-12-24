@@ -1,7 +1,8 @@
-//! JSON 설정 파일의 스팟이나 올인·폴드 게임을 풀어 결과를 JSON으로 출력하는 CLI.
+//! JSON 설정 파일의 스팟이나 프리플랍 게임을 풀어 결과를 JSON으로 출력하는 CLI.
 //!
 //! 여기서는 JSON 변환만 하고, 로직은 모두 라이브러리에 둔다.
 
+mod preflop_json;
 mod progress_line;
 
 use std::error::Error;
@@ -27,6 +28,7 @@ fn main() -> ExitCode {
     let is_option = |arg: &OsString| arg.to_string_lossy().starts_with("--");
     let result = match args.as_slice() {
         [option, stack] if option == "--push-fold" => run_push_fold(&stack.to_string_lossy()),
+        [option, stack] if option == "--preflop" => preflop_json::run(&stack.to_string_lossy()),
         [option, path] if option == "--estimate" => run(Path::new(path), Output::Estimate),
         [option, node, path] if option == "--node" => match node.to_str() {
             Some(node) => run(Path::new(path), Output::Node(node)),
@@ -57,6 +59,7 @@ enum Output<'a> {
 fn usage() -> ExitCode {
     eprintln!("사용법: gto-solver [--estimate | --node <액션 경로>] <설정 파일.json>");
     eprintln!("        gto-solver --push-fold <시작 스택(bb)>");
+    eprintln!("        gto-solver --preflop <시작 스택(bb)>");
     ExitCode::from(2)
 }
 

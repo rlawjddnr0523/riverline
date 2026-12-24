@@ -20,14 +20,14 @@ use crate::dcfr::Discount;
 use crate::hand_class::HandClass;
 
 const CLASSES: usize = HandClass::COUNT;
-const SMALL_BLIND: f64 = 0.5;
-const BIG_BLIND: f64 = 1.0;
+pub(crate) const SMALL_BLIND: f64 = 0.5;
+pub(crate) const BIG_BLIND: f64 = 1.0;
 /// exploitability의 기준인 시작 팟.
-const STARTING_POT: f64 = SMALL_BLIND + BIG_BLIND;
+pub(crate) const STARTING_POT: f64 = SMALL_BLIND + BIG_BLIND;
 /// 이보다 크면 f64의 반올림이 목표 exploitability만 한 블라인드 손익을 가릴 수 있다.
-const MAX_STARTING_STACK: f64 = 1e9;
+pub(crate) const MAX_STARTING_STACK: f64 = 1e9;
 /// 포스트플랍 풀이와 같이 이 간격마다 exploitability를 계산한다.
-const CHECK_INTERVAL: u32 = 10;
+pub(crate) const CHECK_INTERVAL: u32 = 10;
 
 /// 핸드 클래스마다 값 하나. 순서는 [`HandClass::index`]다.
 type PerClass = [f64; CLASSES];
