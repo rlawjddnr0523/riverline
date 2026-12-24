@@ -1,6 +1,7 @@
 //! 스팟 풀이와 결과 조회.
 
 use std::fmt;
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
@@ -75,6 +76,20 @@ pub fn solve_observed(
     config: &SpotConfig,
     mut observe: impl FnMut(Progress<'_>),
 ) -> Result<Solution, SpotError> {
+    solve_until(config, |event| {
+        observe(event);
+        ControlFlow::Continue(())
+    })
+}
+
+/// [`solve_observed`]와 같고, `observe`가 [`ControlFlow::Break`]를 돌려주면 그때까지 마친 반복으로 답을
+/// 만들고 끝낸다. 목표까지 풀지 않은 답이므로 [`Solution::exploitability`]로 정확도를 확인해야 한다.
+///
+/// 멈추기 전에 하던 반복을 마치고, 필요하면 exploitability를 한 번 더 계산한다.
+pub fn solve_until(
+    config: &SpotConfig,
+    mut observe: impl FnMut(Progress<'_>) -> ControlFlow<()>,
+) -> Result<Solution, SpotError> {
     let started = Instant::now();
     let spot = Spot::new(config)?;
     let layout = spot.layout();
@@ -103,9 +118,9 @@ pub fn solve_observed(
         });
 
         update_time += update_started.elapsed();
-        observe(Progress::Iterated { iterations });
+        let stopped = observe(Progress::Iterated { iterations }).is_break();
 
-        let is_last = iterations == spot.max_iterations;
+        let is_last = stopped || iterations == spot.max_iterations;
         if is_last || iterations % CHECK_INTERVAL == 0 {
             let root = View {
                 street: &street,
@@ -113,12 +128,12 @@ pub fn solve_observed(
                 tables: &tables,
             };
             let exploitability = pool.install(|| exploitability(root, &oop, &ip));
-            observe(Progress::Checked {
+            let stopped = observe(Progress::Checked {
                 iterations,
                 exploitability,
                 first_choice: &first_choice(root, &layout, &spot),
             });
-            if is_last || exploitability <= spot.target_exploitability {
+            if is_last || stopped.is_break() || exploitability <= spot.target_exploitability {
                 break exploitability;
             }
         }

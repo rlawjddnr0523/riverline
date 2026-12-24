@@ -66,7 +66,7 @@ pub use representative_flops::{FlopList, RepresentativeFlop, representative_flop
 pub use saved_solution::{RIVER_TARGET, SavedNodeError, SavedSolution};
 pub use solution::{
     ComboStrategy, FirstChoice, NodeDetails, NodeStrategy, PathError, Progress, RootEv, Solution,
-    TreeEstimate, estimate, solve, solve_observed, solve_with_progress,
+    TreeEstimate, estimate, solve, solve_observed, solve_until, solve_with_progress,
 };
 pub use spot::{Player, SpotConfig, SpotError};
 pub use tree::{Action, BetSize, BetTree};

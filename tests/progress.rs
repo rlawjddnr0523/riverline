@@ -1,7 +1,10 @@
 //! 경계 1(스팟 풀이 공개 인터페이스)의 진행 상황 알림 테스트.
 
+use std::ops::ControlFlow;
+
 use gto_solver::{
-    BetSize, BetTree, FirstChoice, Player, Progress, SpotConfig, parse_cards, solve_observed,
+    BetSize, BetTree, FirstChoice, Player, Progress, SpotConfig, parse_cards, solve,
+    solve_observed, solve_until,
 };
 
 /// 앞 스트리트에서 IP가 공격해 OOP는 체크만 할 수 있는 플랍 스팟.
@@ -48,4 +51,38 @@ fn every_iteration_and_the_first_real_choice_are_reported() {
         .map(|c| (c.combo, c.frequencies))
         .collect();
     assert_eq!(choice.combos, combos);
+}
+
+/// 도중에 멈춘 답은 처음부터 그만큼만 푼 답과 같다.
+#[test]
+fn a_stopped_solve_keeps_what_it_has() {
+    // 반복을 마쳤을 때 멈추면 exploitability를 한 번 계산하고, 계산을 받았을 때 멈추면 바로 끝난다.
+    for (at_check, stop_at) in [(false, 13), (true, 10)] {
+        let mut checks = Vec::new();
+        let stopped = solve_until(&spot(), |event| {
+            let (is_check, done) = match event {
+                Progress::Iterated { iterations } => (false, iterations),
+                Progress::Checked { iterations, .. } => {
+                    checks.push(iterations);
+                    (true, iterations)
+                }
+            };
+            if is_check == at_check && done == stop_at {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(stopped.iterations(), stop_at);
+        assert_eq!(checks.last(), Some(&stop_at));
+
+        let short = solve(&SpotConfig {
+            max_iterations: stop_at,
+            ..spot()
+        })
+        .unwrap();
+        assert_eq!(stopped.exploitability(), short.exploitability());
+        assert_eq!(stopped.node_at("check"), short.node_at("check"));
+    }
 }
