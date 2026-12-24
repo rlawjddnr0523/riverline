@@ -27,24 +27,26 @@ const SECONDS_PER_GIB: f64 = 16.0;
 
 /// `--preflop <스택>` 뒤의 옵션.
 pub struct Options<'a> {
-    pub stack: &'a str,
+    pub stack: String,
     /// 되풀이하며 플랍 풀이를 저장할 폴더.
     pub folder: Option<&'a Path>,
     /// 풀지 않고 되풀이의 크기만 알린다.
     pub estimate: bool,
     /// 플랍 풀이의 목표 exploitability(시작 팟 대비 비율).
-    pub flop_target: Option<&'a str>,
+    pub flop_target: Option<String>,
+    /// 되풀이하는 최대 바퀴 수. 합격 기준은 기본값인 다섯 번이다.
+    pub max_rounds: Option<String>,
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     if options.folder.is_none() && !options.estimate {
-        return run_approximation(options.stack);
+        return run_approximation(&options.stack);
     }
     let mut config = IterationConfig {
-        starting_stack: parse_stack(options.stack)?,
+        starting_stack: parse_stack(&options.stack)?,
         ..IterationConfig::default()
     };
-    if let Some(target) = options.flop_target {
+    if let Some(target) = &options.flop_target {
         config.flop_target = target.parse().map_err(|_| {
             format!("플랍 풀이의 목표는 비율(0.005 = 0.5%)이어야 합니다: '{target}'")
         })?;
@@ -55,6 +57,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             )
             .into());
         }
+    }
+    if let Some(rounds) = &options.max_rounds {
+        config.max_rounds = rounds
+            .parse()
+            .map_err(|_| format!("바퀴 수는 1 이상의 정수여야 합니다: '{rounds}'"))?;
     }
     match options.folder {
         Some(folder) if !options.estimate => run_iteration(&config, folder),
@@ -260,6 +267,7 @@ enum FlopValuesJson {
         flop_target_bb: f64,
         /// 멈추는 평균 EV 변화(bb).
         max_ev_change: f64,
+        max_rounds: u32,
         /// 정한 바퀴 안에 멈췄는지.
         converged: bool,
         rounds: Vec<RoundJson>,
@@ -443,6 +451,7 @@ impl PreflopJson {
             flop_target: config.flop_target,
             flop_target_bb: config.flop_target_bb,
             max_ev_change: config.max_ev_change,
+            max_rounds: config.max_rounds,
             converged: report.converged,
             rounds: report.rounds.iter().map(RoundJson::new).collect(),
             check: check.map(|check| CheckJson::new(config.check_flops.len(), check)),
