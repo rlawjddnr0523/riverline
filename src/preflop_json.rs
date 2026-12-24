@@ -169,9 +169,10 @@ impl Progress {
             }
             IterationEvent::RoundDone(round) => writeln!(
                 stderr,
-                "{}바퀴 끝: 평균 EV 변화 {:.5}bb, SB 평균 손익 {:+.5}bb, 플랍 풀이 {}",
+                "{}바퀴 끝: 평균 EV 변화 {:.5}bb, 앞 전략이 잃는 양 {:.5}bb, SB 평균 손익 {:+.5}bb, 플랍 풀이 {}",
                 round.round,
                 round.ev_change,
+                round.self_loss_bb,
                 round.sb_average_ev,
                 hours(round.flops.seconds)
             ),
@@ -272,6 +273,8 @@ struct RoundJson {
     round: u32,
     /// 앞의 프리플랍에서 바뀐 평균 EV(bb).
     ev_change: f64,
+    /// 앞의 전략을 그 레인지로 새로 만든 가치표에서 쓸 때 한 판에 평균 잃는 양(bb).
+    self_loss_bb: f64,
     sb_average_ev: f64,
     exploitability: f64,
     /// 순서는 `flops`와 같다.
@@ -366,6 +369,7 @@ impl RoundJson {
         RoundJson {
             round: report.round,
             ev_change: report.ev_change,
+            self_loss_bb: report.self_loss_bb,
             sb_average_ev: report.sb_average_ev,
             exploitability: report.exploitability,
             flop_reaches: report.flop_reaches.clone(),
@@ -567,6 +571,7 @@ mod tests {
         assert_eq!(rounds.len(), 2);
         assert!(rounds[0]["ev_change"].as_f64().unwrap() > 0.01);
         assert_eq!(rounds[1]["ev_change"], 0.0);
+        assert_eq!(rounds[1]["self_loss_bb"], report.rounds[1].self_loss_bb);
         assert_eq!(rounds[1]["flop_solves"]["seconds"], 4.0 * 3.0 * 2.0);
         assert_eq!(rounds[1]["flop_reaches"].as_array().unwrap().len(), 4);
         let missed = &rounds[0]["flop_solves"]["missed"];

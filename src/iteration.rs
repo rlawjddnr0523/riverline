@@ -1,7 +1,9 @@
 //! 프리플랍 풀이와 대표 플랍 풀이를 번갈아 하는 되풀이([ADR 0004]).
 //!
 //! 1. 승률로 어림한 가치표로 프리플랍을 푼다.
-//! 2. 나온 레인지로 대표 플랍을 풀어 가치표를 새로 만들고 프리플랍을 다시 푼다. 이것이 한 바퀴다.
+//! 2. 나온 레인지로 대표 플랍을 풀어 가치표를 새로 만들고, 지금까지의 바퀴에서 만든 가치표를 평균한
+//!    것으로 프리플랍을 다시 푼다. 이것이 한 바퀴다. 새 가치표만 쓰면 두 레인지가 바퀴마다 서로에게
+//!    반응하며 오가고 멈추지 않는다.
 //! 3. 앞의 프리플랍과 비교한 [평균 EV 변화](average_ev_change)가 기준 이하이면 멈춘다.
 //! 4. 멈췄으면 마지막 레인지로 더 많은 플랍을 한 번 풀어, 구한 전략이 그 가치표에서 얼마나
 //!    잃는지 잰다.
@@ -163,8 +165,12 @@ pub struct RoundReport {
     pub flops: FlopBatchReport,
     /// 앞의 프리플랍에서 바뀐 평균 EV(bb).
     pub ev_change: f64,
+    /// 앞의 프리플랍 전략을, 그 레인지로 새로 만든 가치표에서 쓸 때 상대가 가치표 안에서 완벽히
+    /// 공략하면 한 판에 평균 잃는 양(bb). 가치표를 평균하면 평균 EV 변화는 바퀴가 늘수록 저절로
+    /// 작아지지만 이 값은 그렇지 않아, 정말 안정됐는지 볼 수 있다.
+    pub self_loss_bb: f64,
     pub sb_average_ev: f64,
-    /// 이 바퀴의 가치표를 고정한 게임에서의 값. 시작 팟 대비 비율이다.
+    /// 이 바퀴까지 평균한 가치표를 고정한 게임에서의 값. 시작 팟 대비 비율이다.
     pub exploitability: f64,
     /// 플랍마다 핸드 하나에서 이를 확률. 순서는 [`PreflopGame::flops`]와 같다.
     pub flop_reaches: Vec<f64>,
@@ -188,7 +194,7 @@ pub struct IterationReport {
     pub converged: bool,
     /// 마지막 바퀴의 프리플랍.
     pub solution: PreflopSolution,
-    /// 마지막 바퀴의 가치표.
+    /// 모든 바퀴의 가치표를 평균한 것. 마지막 프리플랍은 이것으로 풀었다.
     pub flop_values: FlopValues,
     /// 멈추지 않았거나 확인할 플랍이 없으면 `None`이다.
     pub check: Option<CheckReport>,
@@ -362,9 +368,14 @@ pub fn iterate(
     let mut converged = false;
     while !converged && (rounds.len() as u32) < config.max_rounds {
         let round = rounds.len() as u32 + 1;
-        let flops;
-        (flop_values, flops) =
-            run.solve_batch(FlopBatch::Round(round), &config.flops, &solution)?;
+        let (new, flops) = run.solve_batch(FlopBatch::Round(round), &config.flops, &solution)?;
+        let self_loss_bb = loss_bb(&game.evaluate(&new, &solution.strategy)?);
+        // 승률로 어림한 첫 가치표는 평균에 넣지 않는다.
+        flop_values = if round == 1 {
+            new
+        } else {
+            blend(&game, &flop_values, &new, 1.0 / f64::from(round))
+        };
         let next = game.solve(&flop_values, &config.preflop)?;
         let ev_change = average_ev_change(&solution.values, &next.values);
         solution = next;
@@ -373,6 +384,7 @@ pub fn iterate(
             round,
             flops,
             ev_change,
+            self_loss_bb,
             sb_average_ev: solution.values.sb_average_ev,
             exploitability: solution.values.exploitability,
             flop_reaches: solution
@@ -391,7 +403,7 @@ pub fn iterate(
         let values = game.evaluate(&values, &solution.strategy)?;
         Some(CheckReport {
             flops,
-            loss_bb: values.exploitability * STARTING_POT,
+            loss_bb: loss_bb(&values),
             values,
         })
     } else {
@@ -404,6 +416,23 @@ pub fn iterate(
         flop_values,
         check,
     })
+}
+
+/// 상대가 완벽히 공략할 때 한 판에 평균 잃는 양(bb). 두 자리의 평균이다.
+fn loss_bb(values: &PreflopValues) -> f64 {
+    values.exploitability * STARTING_POT
+}
+
+/// 가치표마다 `new`를 `weight`, `old`를 나머지 비율로 섞는다.
+fn blend(game: &PreflopGame, old: &FlopValues, new: &FlopValues, weight: f64) -> FlopValues {
+    let mut blended = FlopValues::new();
+    for start in game.flops() {
+        let table = |values: &FlopValues| values.get(start.entry).cloned().expect("모두 채웠다");
+        let (old, new) = (table(old), table(new));
+        let value = |sb, bb| weight * new.sb_value(sb, bb) + (1.0 - weight) * old.sb_value(sb, bb);
+        blended.insert(start.entry, FlopValueTable::from_fn(value));
+    }
+    blended
 }
 
 impl IterationConfig {

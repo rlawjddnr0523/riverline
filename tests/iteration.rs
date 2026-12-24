@@ -263,6 +263,73 @@ fn stopping_without_settling_is_reported() {
 }
 
 #[test]
+fn rounds_share_the_average_of_their_flop_values() {
+    // 바퀴마다 SB가 팟의 30%, 60%, 90%를 가져가는 가짜 풀이.
+    let game = PreflopGame::new(25.0, &PreflopActions::default()).unwrap();
+    let folder = Folder::new("average");
+    let run = |max_rounds| {
+        let config = IterationConfig {
+            max_rounds,
+            max_ev_change: 0.0,
+            ..config()
+        };
+        let mut solved = 8 * files_in(&folder.0);
+        iterate(
+            &config,
+            &folder.0,
+            |spot| {
+                let share = 0.3 * f64::from(solved as u32 / 8 + 1);
+                solved += 1;
+                let result = fake(spot);
+                let values = ClassValues::from_fn(
+                    Player::Ip,
+                    spot.starting_pot,
+                    spot.effective_stack,
+                    |ip, oop| {
+                        let cell = result.values.get(ip, oop);
+                        ClassPairValue {
+                            ev: cell.ev.map(|_| share * spot.starting_pot),
+                            ..cell
+                        }
+                    },
+                );
+                Ok(FlopResult { values, ..result })
+            },
+            |_| {},
+        )
+        .unwrap()
+    };
+    let (aa, kk) = ("AA".parse().unwrap(), "KK".parse().unwrap());
+    let mut before: Option<IterationReport> = None;
+    for (rounds, average) in [(1, 0.3), (2, 0.45), (3, 0.6)] {
+        let report = run(rounds);
+        for start in game.flops() {
+            let table = report.flop_values.get(start.entry).unwrap();
+            assert!((table.sb_value(aa, kk) - average * start.pot).abs() < 1e-12);
+        }
+        // 앞 바퀴의 전략이 잃는 양은 평균이 아니라 새 가치표에서 잰다.
+        if let Some(before) = before {
+            let mut new = FlopValues::new();
+            for start in game.flops() {
+                let value = 0.3 * f64::from(rounds) * start.pot;
+                new.insert(start.entry, FlopValueTable::from_fn(|_, _| value));
+            }
+            let lost = game.evaluate(&new, &before.solution.strategy).unwrap();
+            let expected = (lost.sb_best_response_ev + lost.bb_best_response_ev) / 2.0;
+            let round = report.rounds.last().unwrap();
+            assert!((round.self_loss_bb - expected).abs() < 1e-9);
+            assert!(expected > 0.0);
+        }
+        before = Some(report);
+    }
+}
+
+/// 저장된 바퀴의 수.
+fn files_in(folder: &Path) -> usize {
+    fs::read_dir(folder).map_or(0, Iterator::count)
+}
+
+#[test]
 fn events_count_down_the_remaining_work() {
     let folder = Folder::new("events");
     let config = IterationConfig {
