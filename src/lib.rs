@@ -9,12 +9,15 @@ mod combo;
 mod dcfr;
 mod evaluator;
 mod exploitability;
+mod flop_equity;
+mod flop_search;
 mod hand_class;
 mod memory;
 mod node_path;
 mod preflop;
 mod push_fold;
 mod range;
+mod representative_flops;
 mod solution;
 mod spot;
 mod symmetry;
@@ -25,6 +28,10 @@ pub use all_in::{AllInMatchup, all_in_matchup, compute_all_in_table};
 pub use card::{Card, CardSet, ParseCardError, parse_cards};
 pub use combo::Combo;
 pub use evaluator::{HandCategory, HandRank, evaluate};
+pub use flop_equity::{FlopEquities, FlopMatchup, canonical_flops};
+pub use flop_search::{
+    FlopError, FlopSearch, SelectedFlop, flop_error, optimize_flop_weights, select_flops,
+};
 pub use hand_class::{HandClass, ParseHandClassError};
 pub use node_path::check_node_path;
 pub use preflop::{
@@ -37,6 +44,7 @@ pub use push_fold::{
     evaluate_push_fold, solve_push_fold,
 };
 pub use range::{ParseRangeError, Range, RangeErrorKind};
+pub use representative_flops::{FlopList, RepresentativeFlop, representative_flops};
 pub use solution::{
     ComboStrategy, FirstChoice, NodeStrategy, PathError, Progress, Solution, TreeEstimate,
     estimate, solve, solve_observed, solve_with_progress,

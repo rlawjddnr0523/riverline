@@ -45,7 +45,7 @@ static COMBO_PAIRS: LazyLock<Vec<u32>> = LazyLock::new(|| {
         .collect()
 });
 
-fn disjoint_pairs(a: &[Combo], b: &[Combo]) -> u32 {
+pub(crate) fn disjoint_pairs(a: &[Combo], b: &[Combo]) -> u32 {
     let mut count = 0;
     for &x in a {
         let cards: CardSet = x.cards().into_iter().collect();
@@ -98,8 +98,13 @@ pub fn compute_all_in_table(threads: usize) -> Vec<u8> {
 
 /// 수트만 다른 보드를 묶은 대표 보드와 묶인 보드 수.
 fn canonical_boards() -> Vec<(CardSet, u32)> {
+    canonical_boards_of(5)
+}
+
+/// 카드 `size`장짜리 대표 보드와 묶인 보드 수.
+pub(crate) fn canonical_boards_of(size: usize) -> Vec<(CardSet, u32)> {
     let mut boards = Vec::new();
-    push_canonical_boards(0, CardSet::default(), 5, &mut boards);
+    push_canonical_boards(0, CardSet::default(), size, &mut boards);
     boards
 }
 
@@ -130,7 +135,7 @@ fn push_canonical_boards(
 }
 
 /// 계산에 쓰는 콤보 하나.
-struct Entry {
+pub(crate) struct Entry {
     set: CardSet,
     cards: [usize; 2],
     class: usize,
@@ -139,13 +144,13 @@ struct Entry {
 /// 클래스 쌍마다의 승 수와 무승부 수.
 ///
 /// 칸 하나는 많아야 144 콤보 쌍 × 1,712,304 보드 = 246,571,776이라 `u32`에 들어간다.
-struct Tally {
-    wins: Vec<u32>,
-    ties: Vec<u32>,
+pub(crate) struct Tally {
+    pub(crate) wins: Vec<u32>,
+    pub(crate) ties: Vec<u32>,
 }
 
 impl Tally {
-    fn new() -> Tally {
+    pub(crate) fn new() -> Tally {
         Tally {
             wins: vec![0; CLASSES * CLASSES],
             ties: vec![0; CLASSES * CLASSES],
@@ -153,7 +158,7 @@ impl Tally {
     }
 
     /// 보드 하나를 `weight`번 센다. `live`는 다시 쓰는 작업 공간이다.
-    fn add_board(
+    pub(crate) fn add_board(
         &mut self,
         entries: &[Entry],
         board: CardSet,
@@ -226,7 +231,7 @@ impl Tally {
         self
     }
 
-    fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         self.wins
             .iter()
             .zip(&self.ties)
@@ -236,9 +241,9 @@ impl Tally {
     }
 }
 
-/// 정수 합이라 보드를 어떻게 나눠 어떤 순서로 합쳐도 결과가 같다.
-fn count_boards(boards: &[(CardSet, u32)], threads: usize) -> Tally {
-    let entries: Vec<Entry> = (0..Combo::COUNT)
+/// 콤보 인덱스 순의 모든 콤보.
+pub(crate) fn entries() -> Vec<Entry> {
+    (0..Combo::COUNT)
         .map(|index| {
             let combo = Combo::from_index(index).expect("콤보 수 미만이다");
             Entry {
@@ -247,7 +252,12 @@ fn count_boards(boards: &[(CardSet, u32)], threads: usize) -> Tally {
                 class: HandClass::from(combo).index(),
             }
         })
-        .collect();
+        .collect()
+}
+
+/// 정수 합이라 보드를 어떻게 나눠 어떤 순서로 합쳐도 결과가 같다.
+fn count_boards(boards: &[(CardSet, u32)], threads: usize) -> Tally {
+    let entries = entries();
     let pool = ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
