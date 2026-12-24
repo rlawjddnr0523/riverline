@@ -170,6 +170,9 @@ pub enum FlopValueError {
     },
     /// 스팟의 나머지 설정이 잘못됐다.
     Spot(SpotError),
+    /// 그래픽카드로 풀지 못했다.
+    #[cfg(all(windows, feature = "gpu"))]
+    Gpu(crate::gpu::GpuError),
     /// 예상 메모리가 [`FLOP_VALUE_MEMORY_LIMIT`]을 넘는다.
     OverMemoryLimit { memory_bytes: u64 },
     /// 플랍의 가중치가 0보다 큰 유한한 수가 아니다.
@@ -202,6 +205,8 @@ impl fmt::Display for FlopValueError {
                 "{player}의 {hand_class} 빈도는 0~1이어야 합니다: {frequency}"
             ),
             FlopValueError::Spot(error) => error.fmt(f),
+            #[cfg(all(windows, feature = "gpu"))]
+            FlopValueError::Gpu(error) => error.fmt(f),
             FlopValueError::OverMemoryLimit { memory_bytes } => {
                 let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
                 write!(

@@ -9,9 +9,9 @@ use std::io::Write;
 use std::path::Path;
 
 use gto_solver::{
-    CheckReport, FlopBatch, FlopBatchReport, HandClass, IterationConfig, IterationEvent,
-    IterationReport, PreflopActions, PreflopGame, PreflopSolution, PreflopSolveConfig, RoundReport,
-    iterate, iteration_work, solve_flop,
+    CheckReport, FlopBatch, FlopBatchReport, FlopSolver, HandClass, IterationConfig,
+    IterationEvent, IterationReport, PreflopActions, PreflopGame, PreflopSolution,
+    PreflopSolveConfig, RoundReport, iterate, iteration_work, solve_flop,
 };
 use serde::Serialize;
 
@@ -24,6 +24,12 @@ const NOT_CONVERGED_NOTE: &str = "정한 바퀴 안에 평균 EV 변화가 기�
 /// 예상 메모리 1GiB인 플랍을 기본 목표까지 푸는 데 걸리는 시간(초). MacBook Pro M3 Pro에서 40bb
 /// 스팟 여섯 개를 재면 14~23초였고, 스택이 작을수록 빨라 10bb에서는 5~10초다(2026-12-24).
 const SECONDS_PER_GIB: f64 = 16.0;
+/// 그래픽카드로 풀 때의 값. RTX 5060 Ti에서 플랍 몇 개로 어림한 것이라, 전체를 돌리면 실제 시간으로
+/// 고쳐야 한다.
+const SECONDS_PER_GIB_ON_GPU: f64 = 4.0;
+
+#[cfg(not(all(windows, feature = "gpu")))]
+const NO_GPU: &str = "--gpu를 쓰려면 Windows에서 --features gpu를 붙여 빌드해야 합니다";
 
 /// `--preflop <스택>` 뒤의 옵션.
 pub struct Options<'a> {
@@ -34,6 +40,8 @@ pub struct Options<'a> {
     pub estimate: bool,
     /// 플랍 풀이의 목표 exploitability(시작 팟 대비 비율).
     pub flop_target: Option<&'a str>,
+    /// 플랍의 리버를 그래픽카드에서 계산한다.
+    pub gpu: bool,
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
@@ -42,6 +50,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     }
     let mut config = IterationConfig {
         starting_stack: parse_stack(options.stack)?,
+        flop_solver: if options.gpu {
+            FlopSolver::Gpu
+        } else {
+            FlopSolver::Cpu
+        },
         ..IterationConfig::default()
     };
     if let Some(target) = options.flop_target {
@@ -85,7 +98,11 @@ fn run_estimate(config: &IterationConfig) -> Result<(), Box<dyn Error>> {
     let work = iteration_work(config)?;
     let round: u64 = work.iter().map(|work| work.round_bytes).sum();
     let check: u64 = work.iter().map(|work| work.check_bytes).sum();
-    let seconds = |bytes| gib(bytes) * SECONDS_PER_GIB;
+    let seconds_per_gib = match config.flop_solver {
+        FlopSolver::Cpu => SECONDS_PER_GIB,
+        FlopSolver::Gpu => SECONDS_PER_GIB_ON_GPU,
+    };
+    let seconds = |bytes| gib(bytes) * seconds_per_gib;
     crate::print_json(&EstimateJson {
         starting_stack: config.starting_stack,
         flops: work
@@ -106,8 +123,15 @@ fn run_estimate(config: &IterationConfig) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_iteration(config: &IterationConfig, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let solve = match config.flop_solver {
+        FlopSolver::Cpu => solve_flop,
+        #[cfg(all(windows, feature = "gpu"))]
+        FlopSolver::Gpu => gto_solver::solve_flop_on_gpu,
+        #[cfg(not(all(windows, feature = "gpu")))]
+        FlopSolver::Gpu => return Err(NO_GPU.into()),
+    };
     let mut progress = Progress::default();
-    let report = iterate(config, folder, solve_flop, |event| progress.show(event))?;
+    let report = iterate(config, folder, solve, |event| progress.show(event))?;
     let mut stderr = std::io::stderr();
     if !report.converged {
         let _ = writeln!(stderr, "주의: {NOT_CONVERGED_NOTE}");
@@ -252,6 +276,8 @@ enum FlopValuesJson {
     Solved {
         method: &'static str,
         note: &'static str,
+        /// 플랍을 `cpu`로 풀었는지, 리버를 `gpu`에 맡겼는지.
+        flop_solver: &'static str,
         /// 바퀴마다 푼 플랍의 수.
         flops: usize,
         min_weight: f64,
@@ -316,7 +342,7 @@ struct MissedJson {
     exploitability: f64,
 }
 
-/// 되풀이의 크기. 시간은 M3 Pro에서 잰 속도로 어림한 것이다.
+/// 되풀이의 크기. 시간은 M3 Pro에서, `--gpu`면 RTX 5060 Ti에서 잰 속도로 어림한 것이다.
 #[derive(Serialize)]
 struct EstimateJson {
     starting_stack: f64,
@@ -437,6 +463,10 @@ impl PreflopJson {
                 SOLVED_NOTE
             } else {
                 NOT_CONVERGED_NOTE
+            },
+            flop_solver: match config.flop_solver {
+                FlopSolver::Cpu => "cpu",
+                FlopSolver::Gpu => "gpu",
             },
             flops: config.flops.len(),
             min_weight: config.min_weight,

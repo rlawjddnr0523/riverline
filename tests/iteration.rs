@@ -6,11 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gto_solver::{
-    Card, ClassPairValue, ClassValues, Combo, FlopEntry, FlopList, FlopResult, FlopStoreError,
-    FlopValueError, FlopValueTable, FlopValues, HandClass, IterationConfig, IterationError,
-    IterationEvent, IterationReport, Player, PreflopActions, PreflopGame, PreflopSolveConfig,
-    PreflopStrategy, Range, RepresentativeFlop, SpotConfig, all_in_matchup, average_ev_change,
-    iterate, iteration_work, parse_cards, representative_flops, solve, solve_flop,
+    Card, ClassPairValue, ClassValues, Combo, FlopEntry, FlopList, FlopResult, FlopSolver,
+    FlopStoreError, FlopValueError, FlopValueTable, FlopValues, HandClass, IterationConfig,
+    IterationError, IterationEvent, IterationReport, Player, PreflopActions, PreflopGame,
+    PreflopSolveConfig, PreflopStrategy, Range, RepresentativeFlop, SpotConfig, all_in_matchup,
+    average_ev_change, iterate, iteration_work, parse_cards, representative_flops, solve,
+    solve_flop,
 };
 
 const CLASSES: usize = HandClass::COUNT;
@@ -191,7 +192,7 @@ fn files(folder: &Path) -> Vec<PathBuf> {
 fn results_for_another_spot_are_refused() {
     let folder = Folder::new("different");
     let _ = run(&config(), &folder.0, 8);
-    let changes: [fn(&mut IterationConfig); 6] = [
+    let changes: [fn(&mut IterationConfig); 7] = [
         |config| config.min_weight = 0.0001,
         |config| config.flop_target = 0.0015,
         |config| config.flop_target_bb = 0.001,
@@ -199,6 +200,8 @@ fn results_for_another_spot_are_refused() {
         |config| config.starting_stack = 20.0,
         // 레인지만 달라진다.
         |config| config.oop_factor = 0.9,
+        // 같은 스팟이라도 푼 방법이 다르면 답이 조금 다르다.
+        |config| config.flop_solver = FlopSolver::Gpu,
     ];
     for change in changes {
         let mut other = config();

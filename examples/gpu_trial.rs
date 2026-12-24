@@ -28,21 +28,27 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(windows, feature = "gpu"))]
 mod trial {
     use std::error::Error;
+    use std::path::Path;
     use std::time::Instant;
 
     use gto_solver::gpu::{self, GpuReport, Tuning};
     use gto_solver::{
-        Card, DEFAULT_MIN_WEIGHT, FlopEntry, HandClass, Player, PreflopFlop, Progress, Solution,
-        SpotConfig, flop_value_spot, parse_cards, solve_observed,
+        Card, ClassValues, DEFAULT_MIN_WEIGHT, FlopEntry, FlopSolver, HandClass, IterationConfig,
+        IterationEvent, IterationReport, Player, PreflopFlop, Progress, RepresentativeFlop,
+        Solution, SpotConfig, average_ev_change, flop_value_spot, iterate, parse_cards, solve_flop,
+        solve_flop_on_gpu, solve_observed,
     };
 
     const USAGE: &str = "사용법: gpu_trial <명령> <스팟> [옵션]
-명령: solve-cpu, solve-gpu, tables <반복 횟수>, step <반복 횟수>, check, equity
+명령: solve-cpu, solve-gpu, tables <반복 횟수>, step <반복 횟수>, check, equity, class-values
+      iterate <시작 스택> <저장 폴더>: 모노톤 플랍으로 줄인 프리플랍 되풀이를 두 쪽에서 돌려 비교
 스팟: tiny, base, monotone, twotone, paired, 25bb, 3bet,
       raise<팟>x<스택>:<플랍>, limp<팟>x<스택>:<플랍>
       (프리플랍 계산에서 푸는 스팟. 모든 콤보와 줄인 벳 트리, 레이즈-콜이나 림프-체크 다음)
 옵션: --target <비율> --iterations <최대 반복> --threads <수> --group <수> --lanes <수>
-      --timed --dump <파일> --verify --quiet";
+      --timed --dump <파일> --verify --quiet
+      --sides <쪽>,<쪽>: class-values에서 비교할 두 풀이. cpu나 gpu이고, cpu:620처럼 반복 횟수를
+      정할 수 있다. nudged는 OOP의 72o 가중치만 백만분의 일 줄인 cpu다. 기본은 gpu,cpu";
 
     const RANGE: &str = "22+,A2s+,K9s+,Q9s+,J9s+,T9s,98s,87s,76s,ATo+,KJo+,QJo";
     struct Options {
@@ -51,6 +57,7 @@ mod trial {
         threads: usize,
         tuning: Tuning,
         quiet: bool,
+        sides: String,
     }
 
     pub(super) fn run() -> Result<(), Box<dyn Error>> {
@@ -58,6 +65,10 @@ mod trial {
         let (Some(command), Some(name)) = (words.next(), words.next()) else {
             return Err(USAGE.into());
         };
+        if command == "iterate" {
+            let folder = words.next().ok_or(USAGE)?;
+            return iterations(name.parse()?, Path::new(&folder));
+        }
         let count = words
             .next_if(|word| !word.starts_with("--"))
             .map(|word| word.parse::<u32>())
@@ -68,6 +79,7 @@ mod trial {
             threads: 0,
             tuning: Tuning::default(),
             quiet: false,
+            sides: "gpu,cpu".into(),
         };
         while let Some(word) = words.next() {
             let mut value = || words.next().ok_or(USAGE);
@@ -81,6 +93,7 @@ mod trial {
                 "--dump" => options.tuning.dump = Some(value()?.leak()),
                 "--verify" => options.tuning.verify = true,
                 "--quiet" => options.quiet = true,
+                "--sides" => options.sides = value()?,
                 _ => return Err(USAGE.into()),
             }
         }
@@ -95,6 +108,7 @@ mod trial {
             "step" => tables(&spot, &options, count.unwrap_or(10), true)?,
             "check" => check(&mut spot, &options)?,
             "equity" => equity(&mut spot, &options)?,
+            "class-values" => class_values(&spot, &options)?,
             _ => return Err(USAGE.into()),
         }
         Ok(())
@@ -318,6 +332,159 @@ mod trial {
             }
             println!("에퀴티 {player}: 콤보 {count}개, 차이 최대 {most:.8}");
         }
+        Ok(())
+    }
+
+    /// `options.sides`의 두 풀이에서 핸드 클래스 쌍마다의 가치를 비교한다.
+    fn class_values(spot: &SpotConfig, options: &Options) -> Result<(), Box<dyn Error>> {
+        let values = |side: &str| -> Result<ClassValues, Box<dyn Error>> {
+            let (name, iterations) = match side.split_once(':') {
+                Some((name, iterations)) => (name, Some(iterations.parse()?)),
+                None => (side, None),
+            };
+            let mut spot = spot.clone();
+            if let Some(iterations) = iterations {
+                spot.max_iterations = iterations;
+                // 정한 횟수를 다 돌게 한다.
+                spot.target_exploitability = f64::MIN_POSITIVE;
+            }
+            let solution = match name {
+                "cpu" => on_cpu(&spot, options)?,
+                "nudged" => {
+                    // 반올림만큼 작은 변화가 답을 얼마나 바꾸는지 본다.
+                    let hands: Vec<String> = HandClass::all()
+                        .map(|class| match class.to_string().as_str() {
+                            "72o" => "72o:0.999999".into(),
+                            class => class.into(),
+                        })
+                        .collect();
+                    spot.oop_range = hands.join(",").parse()?;
+                    on_cpu(&spot, options)?
+                }
+                "gpu" => on_gpu(&spot, options)?,
+                _ => return Err(USAGE.into()),
+            };
+            let clock = Instant::now();
+            let values = solution.class_values(Player::Ip);
+            println!("  가치 구하기 {:.2}초", clock.elapsed().as_secs_f64());
+            Ok(values)
+        };
+        let (one, other) = options.sides.split_once(',').ok_or(USAGE)?;
+        let (one, other) = (values(one)?, values(other)?);
+        let mut differences = Vec::new();
+        for ip in HandClass::all() {
+            for oop in HandClass::all() {
+                let [one, other] = [&one, &other].map(|values| values.get(ip, oop));
+                assert_eq!(one.pairs, other.pairs);
+                if let (Some(value), Some(other)) = (one.ev, other.ev) {
+                    let difference = (value - other).abs() / spot.starting_pot;
+                    differences.push((difference, one.pairs, ip, oop));
+                }
+            }
+        }
+        differences.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let pairs: u32 = differences.iter().map(|pair| pair.1).sum();
+        let mean = differences.iter().map(|pair| pair.0 * f64::from(pair.1));
+        let most = differences.last().ok_or("비교할 쌍이 없습니다")?;
+        let at = |share: f64| differences[(share * (differences.len() - 1) as f64) as usize].0;
+        println!(
+            "{} 클래스 쌍 {}개: 가치 차이 평균 {:.6}%, 99% 지점 {:.6}%, 최대 {:.6}% (팟 대비, IP {} 대 OOP {})",
+            options.sides,
+            differences.len(),
+            mean.sum::<f64>() / f64::from(pairs) * 100.0,
+            at(0.99) * 100.0,
+            most.0 * 100.0,
+            most.2,
+            most.3
+        );
+        Ok(())
+    }
+
+    fn flops(cards: &[&str]) -> Result<Vec<RepresentativeFlop>, Box<dyn Error>> {
+        let weight = 1.0 / cards.len() as f64;
+        cards
+            .iter()
+            .map(|cards| {
+                let cards = parse_cards(cards)?.try_into().map_err(|_| USAGE)?;
+                Ok(RepresentativeFlop { cards, weight })
+            })
+            .collect()
+    }
+
+    /// 플랍 3개로 되풀이하고 다른 4개로 확인하는 것을 두 쪽에서 돌려 비교한다. 답은 걸리는 시간과
+    /// 상관없으므로 함께 돌린다.
+    fn iterations(starting_stack: f64, folder: &Path) -> Result<(), Box<dyn Error>> {
+        let base = IterationConfig {
+            starting_stack,
+            flops: flops(&["Kc9c7c", "Tc8c5c", "QcJc8c"])?,
+            check_flops: flops(&["Kc3c2c", "Jc7c2c", "Kc7c4c", "7c6c5c"])?,
+            ..IterationConfig::default()
+        };
+        let run = |flop_solver, name: &str| -> Result<IterationReport, String> {
+            let config = IterationConfig {
+                flop_solver,
+                ..base.clone()
+            };
+            let solve = match flop_solver {
+                FlopSolver::Cpu => solve_flop,
+                FlopSolver::Gpu => solve_flop_on_gpu,
+            };
+            let observe = |event: IterationEvent<'_>| {
+                if let IterationEvent::RoundDone(round) = event {
+                    println!(
+                        "{name} {}바퀴: 평균 EV 변화 {:.4}bb, 앞 전략이 잃는 양 {:.4}bb, SB {:+.4}bb, 플랍 풀이 {:.0}초",
+                        round.round,
+                        round.ev_change,
+                        round.self_loss_bb,
+                        round.sb_average_ev,
+                        round.flops.seconds
+                    );
+                }
+            };
+            iterate(&config, &folder.join(name), solve, observe).map_err(|error| error.to_string())
+        };
+        let (cpu, gpu) = std::thread::scope(|scope| {
+            let cpu = scope.spawn(|| run(FlopSolver::Cpu, "cpu"));
+            let gpu = run(FlopSolver::Gpu, "gpu");
+            (cpu.join().expect("CPU 쪽이 멈췄다"), gpu)
+        });
+        let (cpu, gpu) = (cpu?, gpu?);
+        for (name, report) in [("cpu", &cpu), ("gpu", &gpu)] {
+            println!(
+                "{name}: {}바퀴, 멈춤 {}, 확인에서 잃는 양 {:.4}bb",
+                report.rounds.len(),
+                report.converged,
+                report
+                    .check
+                    .as_ref()
+                    .map_or(f64::NAN, |check| check.loss_bb)
+            );
+        }
+        for (round, (cpu, gpu)) in cpu.rounds.iter().zip(&gpu.rounds).enumerate() {
+            println!(
+                "{}바퀴의 차이: 평균 EV 변화 {:.6}bb, SB {:.6}bb",
+                round + 1,
+                (cpu.ev_change - gpu.ev_change).abs(),
+                (cpu.sb_average_ev - gpu.sb_average_ev).abs()
+            );
+        }
+        println!(
+            "두 답의 평균 EV 차이 {:.6}bb",
+            average_ev_change(&cpu.solution.values, &gpu.solution.values)
+        );
+        let mut most = 0.0f64;
+        for entry in FlopEntry::ALL {
+            let (Some(cpu), Some(gpu)) = (cpu.flop_values.get(entry), gpu.flop_values.get(entry))
+            else {
+                continue;
+            };
+            for sb in HandClass::all() {
+                for bb in HandClass::all() {
+                    most = most.max((cpu.sb_value(sb, bb) - gpu.sb_value(sb, bb)).abs());
+                }
+            }
+        }
+        println!("평균한 가치표의 차이 최대 {most:.6}bb");
         Ok(())
     }
 }

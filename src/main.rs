@@ -28,15 +28,12 @@ fn main() -> ExitCode {
     let is_option = |arg: &OsString| arg.to_string_lossy().starts_with("--");
     let result = match args.as_slice() {
         [option, stack] if option == "--push-fold" => run_push_fold(&stack.to_string_lossy()),
-        [option, stack, rest @ ..] if option == "--preflop" => match preflop_options(rest) {
-            Some((folder, estimate, flop_target)) => preflop_json::run(&preflop_json::Options {
-                stack: &stack.to_string_lossy(),
-                folder,
-                estimate,
-                flop_target: flop_target.as_deref(),
-            }),
-            None => return usage(),
-        },
+        [option, stack, rest @ ..] if option == "--preflop" => {
+            match preflop_options(&stack.to_string_lossy(), rest) {
+                Some(options) => preflop_json::run(&options),
+                None => return usage(),
+            }
+        }
         [option, path] if option == "--estimate" => run(Path::new(path), Output::Estimate),
         [option, node, path] if option == "--node" => match node.to_str() {
             Some(node) => run(Path::new(path), Output::Node(node)),
@@ -54,21 +51,28 @@ fn main() -> ExitCode {
     }
 }
 
-/// `--preflop <스택>` 뒤의 옵션: 저장 폴더, 크기만 볼지, 플랍 풀이의 목표. 모르는 옵션이거나 짝이
-/// 맞지 않으면 `None`이다.
-fn preflop_options(args: &[OsString]) -> Option<(Option<&Path>, bool, Option<String>)> {
-    let (mut folder, mut estimate, mut target) = (None, false, None);
+/// `--preflop <스택>`과 그 뒤의 옵션. 모르는 옵션이거나 짝이 맞지 않으면 `None`이다.
+fn preflop_options<'a>(stack: &'a str, args: &'a [OsString]) -> Option<preflop_json::Options<'a>> {
+    let mut options = preflop_json::Options {
+        stack,
+        folder: None,
+        estimate: false,
+        flop_target: None,
+        gpu: false,
+    };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.to_str()? {
-            "--solve-flops" => folder = Some(Path::new(args.next()?)),
-            "--flop-target" => target = Some(args.next()?.to_string_lossy().into_owned()),
-            "--estimate" => estimate = true,
+            "--solve-flops" => options.folder = Some(Path::new(args.next()?)),
+            "--flop-target" => options.flop_target = Some(args.next()?.to_str()?),
+            "--estimate" => options.estimate = true,
+            "--gpu" => options.gpu = true,
             _ => return None,
         }
     }
-    // 목표는 플랍을 풀 때만 뜻이 있다.
-    (target.is_none() || folder.is_some() || estimate).then_some((folder, estimate, target))
+    // 목표와 그래픽카드는 플랍을 풀 때만 뜻이 있다.
+    let solves = options.folder.is_some() || options.estimate;
+    (solves || (options.flop_target.is_none() && !options.gpu)).then_some(options)
 }
 
 /// 무엇을 출력할지.
@@ -85,7 +89,7 @@ fn usage() -> ExitCode {
     eprintln!("사용법: gto-solver [--estimate | --node <액션 경로>] <설정 파일.json>");
     eprintln!("        gto-solver --push-fold <시작 스택(bb)>");
     eprintln!("        gto-solver --preflop <시작 스택(bb)> [--estimate]");
-    eprintln!("                   [--solve-flops <저장 폴더>] [--flop-target <비율>]");
+    eprintln!("                   [--solve-flops <저장 폴더>] [--flop-target <비율>] [--gpu]");
     ExitCode::from(2)
 }
 

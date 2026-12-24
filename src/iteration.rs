@@ -28,8 +28,18 @@ use crate::preflop::{
 };
 use crate::push_fold::STARTING_POT;
 use crate::representative_flops::{FlopList, RepresentativeFlop, representative_flops};
-use crate::solution::{estimate, solve};
+use crate::solution::{Solution, estimate, solve};
 use crate::spot::{Player, SpotConfig};
+
+/// 대표 플랍을 무엇으로 푸는지. 답이 조금씩 달라, 저장한 결과를 서로 이어 쓰지 않는다.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum FlopSolver {
+    /// [`solve_flop`].
+    #[default]
+    Cpu,
+    /// `solve_flop_on_gpu`. 리버를 그래픽카드에서 32비트로 계산한다.
+    Gpu,
+}
 
 /// 되풀이의 조건.
 #[derive(Clone, PartialEq, Debug)]
@@ -59,6 +69,8 @@ pub struct IterationConfig {
     pub max_rounds: u32,
     /// 플랍 풀이에 쓸 스레드 수. 0이면 논리 코어 수만큼 쓴다. 결과와는 상관없다.
     pub threads: usize,
+    /// [`iterate`]에 넣는 플랍 풀이가 무엇인지. 저장하는 결과에 함께 적는다.
+    pub flop_solver: FlopSolver,
 }
 
 /// `docs/plan.md`와 ADR 0004에서 정한 조건이다. 시작 스택은 비어 있어 직접 넣어야 한다.
@@ -83,6 +95,7 @@ impl Default for IterationConfig {
             max_ev_change: 0.01,
             max_rounds: 5,
             threads: 0,
+            flop_solver: FlopSolver::Cpu,
         }
     }
 }
@@ -287,13 +300,30 @@ pub fn average_ev_change(before: &PreflopValues, after: &PreflopValues) -> f64 {
 pub fn solve_flop(spot: &SpotConfig) -> Result<FlopResult, FlopValueError> {
     let started = Instant::now();
     let solution = solve(spot).map_err(FlopValueError::Spot)?;
-    let values = solution.class_values(Player::Ip);
-    Ok(FlopResult {
-        values,
+    Ok(flop_result(&solution, started))
+}
+
+/// [`solve_flop`]과 같지만 리버를 그래픽카드에서 계산한다. 가치는 다 푼 전략으로 CPU에서 구한다.
+#[cfg(all(windows, feature = "gpu"))]
+pub fn solve_flop_on_gpu(spot: &SpotConfig) -> Result<FlopResult, FlopValueError> {
+    use crate::gpu::{GpuError, Tuning, solve_on_gpu};
+
+    let started = Instant::now();
+    let solved = solve_on_gpu(spot, Tuning::default(), |_| {});
+    let (solution, _) = solved.map_err(|error| match error {
+        GpuError::Spot(error) => FlopValueError::Spot(error),
+        error => FlopValueError::Gpu(error),
+    })?;
+    Ok(flop_result(&solution, started))
+}
+
+fn flop_result(solution: &Solution, started: Instant) -> FlopResult {
+    FlopResult {
+        values: solution.class_values(Player::Ip),
         exploitability: solution.exploitability(),
         iterations: solution.iterations(),
         seconds: started.elapsed().as_secs_f64(),
-    })
+    }
 }
 
 /// 한 묶음에서 플랍에 이르는 길 하나를 푸는 일의 크기.
@@ -345,7 +375,8 @@ fn memory_bytes(spot: &SpotConfig) -> Result<u64, FlopValueError> {
 
 /// 되풀이한다. 플랍을 풀 때마다 `folder`에 저장하고, 이미 있는 것은 읽는다.
 ///
-/// 플랍 풀이는 `solve_flop`에 맡긴다. 보통은 이 모듈의 [`solve_flop`]을 넣는다.
+/// 플랍 풀이는 `solve_flop`에 맡긴다. 보통은 이 모듈의 [`solve_flop`]을 넣는다. 다른 것을 넣으면
+/// [`IterationConfig::flop_solver`]도 맞춘다.
 pub fn iterate(
     config: &IterationConfig,
     folder: &Path,
@@ -518,13 +549,14 @@ impl Run<'_> {
             let cards: String = flop.cards.iter().map(ToString::to_string).collect();
             let name = format!("{}-{cards}.values", name_of(start.entry));
             let path = self.folder.join(batch.to_string()).join(name);
-            let saved = flop_store::load(&path, spot)?;
+            let solver = self.config.flop_solver;
+            let saved = flop_store::load(&path, spot, solver)?;
             let loaded = saved.is_some();
             let result = match saved {
                 Some(result) => result,
                 None => {
                     let result = (self.solve_flop)(spot)?;
-                    flop_store::save(&path, spot, &result)?;
+                    flop_store::save(&path, spot, solver, &result)?;
                     result
                 }
             };

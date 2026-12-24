@@ -118,6 +118,24 @@ fn the_iteration_can_be_sized_without_solving() {
     let output = preflop(&["10", "--estimate", "--flop-target", "0.0015"]);
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["flops"][0]["target_exploitability"], 0.0015);
+
+    // 그래픽카드로 풀어도 크기는 같고 시간만 준다.
+    let output = preflop(&["10", "--estimate", "--gpu"]);
+    let on_gpu: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let output = preflop(&["10", "--estimate"]);
+    let on_cpu: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(on_gpu["flops"], on_cpu["flops"]);
+    assert!(number(&on_gpu["max_seconds"]) < number(&on_cpu["max_seconds"]));
+}
+
+#[cfg(not(all(windows, feature = "gpu")))]
+#[test]
+fn solving_on_the_gpu_needs_the_feature() {
+    let folder = std::env::temp_dir().join(format!("riverline-no-gpu-{}", std::process::id()));
+    let output = preflop(&["10", "--solve-flops", folder.to_str().unwrap(), "--gpu"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--features gpu"));
+    assert!(!folder.exists());
 }
 
 #[test]
@@ -127,6 +145,7 @@ fn wrong_iteration_options_are_refused() {
         (&["10", "--unknown"], 2),
         // 플랍을 풀지 않으면 목표가 뜻이 없다.
         (&["10", "--flop-target", "0.005"], 2),
+        (&["10", "--gpu"], 2),
         // 0.5%를 0.5로 적은 실수.
         (&["10", "--estimate", "--flop-target", "0.5"], 1),
         (&["10", "--estimate", "--flop-target", "0"], 1),
