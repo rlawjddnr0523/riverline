@@ -45,6 +45,38 @@ jobs:
       - name: Rustfmt
         run: cargo fmt --check
 
+  solve-app:
+    name: app prototype (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: prototype/solve-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: prototype/solve-app
+
+      - name: Test
+        run: cargo test
+
+      - name: Clippy (경고를 오류로)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rustfmt
+        run: cargo fmt --check
+
   exhaustive:
     name: exhaustive evaluator test (${{ matrix.os }})
     if: github.event_name == 'workflow_dispatch' && inputs.exhaustive
