@@ -122,6 +122,7 @@ fn values_match_a_sum_over_every_class_triple() {
         let config = TableSolveConfig {
             target_gain_bb: 0.0,
             max_iterations: 3,
+            ..TableSolveConfig::default()
         };
         let solution = game.solve(&config).unwrap();
         let deals = deals(overlap);
@@ -223,6 +224,7 @@ fn four_seats_match_a_sum_over_the_players_left() {
     let config = TableSolveConfig {
         target_gain_bb: 0.0,
         max_iterations: 2,
+        ..TableSolveConfig::default()
     };
     let solution = game.solve(&config).unwrap();
     let deal: Vec<Vec<f64>> = HandClass::all()

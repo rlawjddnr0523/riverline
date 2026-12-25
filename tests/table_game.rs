@@ -29,6 +29,7 @@ fn iterations(count: u32) -> TableSolveConfig {
     TableSolveConfig {
         target_gain_bb: 0.0,
         max_iterations: count,
+        ..TableSolveConfig::default()
     }
 }
 
@@ -283,6 +284,7 @@ fn nobody_gains_much_by_changing_alone() {
     let config = TableSolveConfig {
         target_gain_bb: 0.01,
         max_iterations: 1_000,
+        ..TableSolveConfig::default()
     };
     let TableSolution {
         strategy,
@@ -303,6 +305,27 @@ fn nobody_gains_much_by_changing_alone() {
 /// 모두 폴드하거나 모두 올인하는 데서 시작해도 목표에 닿고, 둘이면 손익까지 같다.
 ///
 /// 셋부터는 손익이 같다는 보장이 없다. 여기서 쓰는 가짜 승률표로는 출발점에 따라 0.01bb 넘게 다르다.
+/// 거의 오지 않는 곳을 아예 풀지 않으면, 전략을 바꿔 그곳으로 가는 사람에게 아무도 대응하지 못한다.
+#[test]
+fn rarely_reached_spots_are_still_solved() {
+    let game = three_seats(10.0, &PreflopActions::default(), RivalOverlap::Excluded);
+    let config = TableSolveConfig {
+        target_gain_bb: 0.01,
+        max_iterations: 1_000,
+        rare: 0.01,
+    };
+    let folds = |decision: &TableDecision| {
+        (0..decision.actions.len())
+            .map(|action| [f64::from(u8::from(action == 0)); HandClass::COUNT])
+            .collect()
+    };
+    let start = PreflopStrategy {
+        frequencies: game.decisions().iter().map(folds).collect(),
+    };
+    let solution = game.solve_from(&start, &config).unwrap();
+    assert!(solution.iterations < config.max_iterations);
+}
+
 #[test]
 fn any_start_reaches_the_target() {
     let all_in = PreflopActions::all_in_or_fold();

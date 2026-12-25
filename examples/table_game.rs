@@ -39,8 +39,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = TableSolveConfig {
         target_gain_bb: if players == 3 { 0.001 } else { 0.005 },
         max_iterations: 1_000,
+        rare: if players == 3 { 0.0 } else { 1e-5 },
     };
-    let solution = game.solve(&config)?;
+    // 처음에 아무렇게나 행동하면 온갖 곳에 이르러 느리다. 자리가 많으면 모두 폴드하는 데서 시작한다.
+    let solution = if players == 3 {
+        game.solve(&config)?
+    } else {
+        game.solve_from(&always(&game, false), &config)?
+    };
     print_summary(&game, &solution);
     print_comparisons(&game, &solution, &config, players, &table)?;
     if players == 3 {
@@ -123,7 +129,8 @@ fn print_comparisons(
         ),
         ("셋이 볼 때의 보정을 빼고", RivalOverlap::Excluded, 1.0),
     ] {
-        if players > 3 && overlap == RivalOverlap::Ignored {
+        // 자리가 많으면 오래 걸려 하나만 본다. 상대끼리의 겹침은 넷부터 언제나 무시한다.
+        if players > 3 && three_way_factor != 1.0 {
             continue;
         }
         let model = TableModel {
@@ -131,25 +138,24 @@ fn print_comparisons(
             three_way_factor,
             ..TableModel::default()
         };
-        let other = table(&model)?.solve(config)?;
+        let table = table(&model)?;
+        let other = if players == 3 {
+            table.solve(config)?
+        } else {
+            table.solve_from(&always(game, false), config)?
+        };
         let gains = game.evaluate(&other.strategy)?.deviation_gains;
         println!("{name}: {gains:.5?}");
+    }
+
+    if players > 3 {
+        return Ok(());
     }
 
     // 세 명부터는 답이 하나라는 보장이 없다. 언제나 첫 행동이나 마지막 행동만 하는 데서 시작해 다시 푼다.
     println!("\n다른 데서 시작해 풀면 손익이 달라지는 양 (자리마다, bb)");
     for last in [false, true] {
-        let frequencies = game.decisions().iter().map(|decision| {
-            let chosen = if last { decision.actions.len() - 1 } else { 0 };
-            let share = |action| if action == chosen { 1.0 } else { 0.0 };
-            (0..decision.actions.len())
-                .map(|action| [share(action); HandClass::COUNT])
-                .collect()
-        });
-        let start = PreflopStrategy {
-            frequencies: frequencies.collect(),
-        };
-        let other = game.solve_from(&start, config)?;
+        let other = game.solve_from(&always(game, last), config)?;
         let moved: Vec<f64> = iter::zip(&other.values.average_evs, &solution.values.average_evs)
             .map(|(other, usual)| other - usual)
             .collect();
@@ -160,6 +166,20 @@ fn print_comparisons(
         );
     }
     Ok(())
+}
+
+/// 언제나 첫 행동이나 마지막 행동만 하는 전략.
+fn always(game: &TableGame, last: bool) -> PreflopStrategy {
+    let frequencies = game.decisions().iter().map(|decision| {
+        let chosen = if last { decision.actions.len() - 1 } else { 0 };
+        let share = |action| if action == chosen { 1.0 } else { 0.0 };
+        (0..decision.actions.len())
+            .map(|action| [share(action); HandClass::COUNT])
+            .collect()
+    });
+    PreflopStrategy {
+        frequencies: frequencies.collect(),
+    }
 }
 
 fn print_decisions(game: &TableGame, solution: &TableSolution) {

@@ -45,9 +45,6 @@ const RIVAL_COMBOS: f64 = 1225.0;
 const SECOND_RIVAL_COMBOS: f64 = 1128.0;
 /// 플랍을 보거나 올인한 판에 남을 수 있는 사람의 수.
 const MAX_PLAYERS_LEFT: usize = 3;
-/// 셋이 남은 곳의 값은 계산이 무겁다. 두 상대가 함께 여기까지 올 확률이 이보다 작으면 낸 칩을 모두 잃는
-/// 것으로 본다.
-const RARE: f64 = 1e-7;
 
 /// 테이블의 자리. 프리플랍에서 행동하는 순서다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +196,8 @@ struct Path {
     reach: Vec<PerClass>,
     /// 자리마다, 다른 사람의 클래스마다: 그 사람의 카드와 겹치지 않는 패로 여기까지 올 확률.
     seen: Vec<PerClass>,
+    /// 자리마다, 여기까지 오는 행동만 할 확률.
+    come: Vec<f64>,
 }
 
 /// 풀이를 언제 멈출지.
@@ -207,6 +206,10 @@ pub struct TableSolveConfig {
     /// 어느 자리든 혼자 전략을 바꿔 한 판에 평균 이만큼(bb)보다 더 벌 수 없으면 멈춘다.
     pub target_gain_bb: f64,
     pub max_iterations: u32,
+    /// 상대들이 모두 여기까지 올 확률이 이보다 작은 곳은 열 번에 한 번만 푼다. 그 밖에는 낸 칩을 모두 잃는
+    /// 것으로 본다. 자리가 많으면 대부분의 곳이 거의 오지 않는다. 아예 풀지 않으면 안 된다. 누군가 전략을
+    /// 바꿔 그곳으로 가면 드문 곳이 아니기 때문이다.
+    pub rare: f64,
 }
 
 impl Default for TableSolveConfig {
@@ -214,6 +217,7 @@ impl Default for TableSolveConfig {
         TableSolveConfig {
             target_gain_bb: 0.001,
             max_iterations: 5_000,
+            rare: 0.0,
         }
     }
 }
@@ -664,24 +668,25 @@ impl ThreeWayShares {
         )
     }
 
-    /// 셋이 모두 남았을 때의 손익.
-    fn versus_two(
-        &self,
-        shares: &Cube,
-        [first, second]: [&PerClass; 2],
-        pot: f64,
-        put: f64,
-    ) -> PerClass {
-        let (pot, put) = (pot as f32, put as f32);
+    /// 두 상대와 셋이 남았을 때 얻는 몫. 상대들의 도달 확률로 가중한다. `last`는 플랍에서 맨 나중에 행동하는
+    /// 사람(자기, 앞자리 상대, 뒷자리 상대)이고, 올인했으면 `None`이다.
+    fn shares_of_two(&self, last: Option<usize>, [first, second]: [&PerClass; 2]) -> PerClass {
+        let held = |reach: &PerClass| reach.iter().filter(|&&chance| chance > 0.0).count();
+        // 두 상대를 바꿔 불러도 같다. 드는 클래스가 적은 쪽을 바깥에서 돌면 빨리 끝난다.
+        let (outer, inner, last) = if held(second) < held(first) {
+            (second, first, last.map(|last| [0, 2, 1][last]))
+        } else {
+            (first, second, last)
+        };
+        let shares = last.map_or(&self.all_in, |last| &self.flop[last]);
         ThreeWayShares::total(
-            first,
+            outer,
             |own, class, reach, cells| {
-                let deals = &self.deals[own][class];
-                for ((cell, share), deal) in cells.iter_mut().zip(&shares[own][class]).zip(deals) {
-                    *cell += reach * (pot * share - put * deal);
+                for (cell, share) in cells.iter_mut().zip(&shares[own][class]) {
+                    *cell += reach * share;
                 }
             },
-            |_, class| second[class],
+            |_, class| inner[class],
         )
     }
 }
@@ -692,6 +697,15 @@ struct Worth {
     /// 이 자리만 best response를 쓸 때.
     best: PerClass,
 }
+
+impl Worth {
+    fn gain(&self) -> f64 {
+        mean(&self.best) - mean(&self.average)
+    }
+}
+
+/// 결정마다의 값을 채울 곳.
+type Report = [Mutex<Option<DecisionValues>>];
 
 impl TableGame {
     /// 모든 자리의 전략을 DCFR로 함께 고친다. 목표에 닿았는지는 결과의
@@ -709,8 +723,12 @@ impl TableGame {
         config: &TableSolveConfig,
     ) -> Result<TableSolution, PreflopError> {
         self.check_shape(start)?;
+        // 첫 반복에서만 쓰이게 아주 작은 후회로 넣는다. 크게 넣으면 드물게 오는 곳에 출발점이 오래 남는다.
         let totals = start.frequencies.iter().map(|frequencies| Totals {
-            regrets: frequencies.clone(),
+            regrets: frequencies
+                .iter()
+                .map(|action| action.map(|frequency| 1e-12 * frequency))
+                .collect(),
             ..Totals::new(frequencies.len())
         });
         self.run(totals.collect(), config)
@@ -735,11 +753,13 @@ impl TableGame {
         loop {
             iterations += 1;
             let discount = Discount::at(iterations);
-            for hero in 0..self.seats.len() {
-                self.update(Next::Decision(0), hero, discount, &totals, &start);
-            }
             let is_last = iterations == config.max_iterations;
-            if is_last || iterations % CHECK_INTERVAL == 0 {
+            let is_check = is_last || iterations % CHECK_INTERVAL == 0;
+            let rare = if is_check { 0.0 } else { config.rare };
+            for hero in 0..self.seats.len() {
+                self.update(Next::Decision(0), hero, discount, &totals, &start, rare);
+            }
+            if is_check {
                 let frequencies = totals.iter_mut().map(|totals| {
                     let totals = totals.get_mut().expect("풀다가 패닉하지 않는다");
                     proportions(&totals.strategy)
@@ -747,11 +767,11 @@ impl TableGame {
                 let strategy = PreflopStrategy {
                     frequencies: frequencies.collect(),
                 };
-                let values = self.measure(&strategy);
-                if is_last || values.deviation_gains.iter().all(|&gain| gain <= target) {
+                let worths = self.judge_all(&strategy, None);
+                if is_last || worths.iter().all(|worth| worth.gain() <= target) {
                     return Ok(TableSolution {
+                        values: self.measure(&strategy),
                         strategy,
-                        values,
                         iterations,
                         solve_time: started.elapsed(),
                     });
@@ -771,6 +791,7 @@ impl TableGame {
         Path {
             reach: vec![reach; self.seats.len()],
             seen: vec![weigh(&self.shares.deals, &reach); self.seats.len()],
+            come: vec![1.0; self.seats.len()],
         }
     }
 
@@ -781,8 +802,22 @@ impl TableGame {
         path.reach[seat] = product(&path.reach[seat], frequencies);
         if !own {
             path.seen[seat] = weigh(&self.shares.deals, &path.reach[seat]);
+            path.come[seat] = mean(&path.reach[seat]);
         }
         path
+    }
+
+    /// `hero`의 상대들이 모두 여기까지 올 확률이 `limit`보다 작은지.
+    fn is_rare(&self, hero: Index, path: &Path, limit: f64) -> bool {
+        self.rivals(hero)
+            .map(|rival| path.come[rival])
+            .product::<f64>()
+            < limit
+    }
+
+    /// `hero`가 `put`을 잃고 끝날 때의 값.
+    fn lose(&self, put: f64, hero: Index, path: &Path) -> PerClass {
+        self.arrive(hero, path).map(|chance| -put * chance)
     }
 
     /// 상대끼리의 겹침까지 빼는 표. 어림할 때는 `None`이다.
@@ -811,13 +846,12 @@ impl TableGame {
     }
 
     /// 끝난 곳의 값. 상대들의 도달 확률로 가중한 손익이다.
-    fn settle(&self, end: &TableEnd, hero: Index, path: &Path) -> PerClass {
+    fn settle(&self, end: &TableEnd, hero: Index, path: &Path, rare: f64) -> PerClass {
         let pot: f64 = end.put.iter().sum();
         let put = end.put[hero];
-        let lose = || self.arrive(hero, path).map(|chance| -put * chance);
         // 셋이 올인한 뒤라 폴드하는 수밖에 없었던 자리다.
         if !end.left.contains(&self.seats[hero]) {
-            return lose();
+            return self.lose(put, hero, path);
         }
         let order = |index: Index| flop_order(self.seats, self.seats[index]);
         let (playing, folded): (Vec<Index>, Vec<Index>) = self
@@ -852,28 +886,22 @@ impl TableGame {
             }
             [first, second] => {
                 let three = self.shares.three.as_ref().expect("셋이 앉았다");
-                let come = |rival: Index| -> f64 {
-                    let chance = |class: HandClass| dealt(class) * path.reach[rival][class.index()];
-                    HandClass::all().map(chance).sum()
-                };
-                if come(first) * come(second) < RARE {
-                    return lose();
+                if self.is_rare(hero, path, rare) {
+                    return self.lose(put, hero, path);
                 }
-                let last = |index: Index| {
-                    end.left
-                        .iter()
-                        .all(|&seat| flop_order(self.seats, seat) <= order(index))
-                };
-                let shares = if end.all_in {
-                    &three.all_in
-                } else if last(hero) {
-                    &three.flop[0]
-                } else {
-                    &three.flop[if last(first) { 1 } else { 2 }]
-                };
+                let last = [hero, first, second]
+                    .into_iter()
+                    .enumerate()
+                    .max_by_key(|&(_, index)| order(index))
+                    .map(|(position, _)| position)
+                    .filter(|_| !end.all_in);
                 let rivals = [&path.reach[first], &path.reach[second]];
-                let out = three.versus_two(shares, rivals, pot, put);
-                product(&out, &self.all_come(folded.into_iter(), path))
+                let folds = self.all_come(folded.into_iter(), path);
+                let mut out = product(&three.shares_of_two(last, rivals), &folds);
+                for (out, come) in out.iter_mut().zip(self.arrive(hero, path)) {
+                    *out = pot * *out - put * come;
+                }
+                out
             }
             _ => unreachable!("셋까지만 남는다"),
         }
@@ -895,7 +923,7 @@ impl TableGame {
         let seat = self.index(*seat);
         let step = |action: usize| {
             if seat == hero && actions[action] == PreflopAction::Fold {
-                return fold(self.arrive(hero, path).map(|chance| -put[hero] * chance));
+                return fold(self.lose(put[hero], hero, path));
             }
             let path = self.take(path, seat, &strategy[action], seat == hero);
             visit(self.next[decision][action], &path)
@@ -926,11 +954,15 @@ impl TableGame {
         discount: Discount,
         totals: &[Mutex<Totals>],
         path: &Path,
+        rare: f64,
     ) -> PerClass {
         let index = match node {
             Next::Decision(index) => index,
-            Next::End(end) => return self.settle(&self.ends[end], hero, path),
+            Next::End(end) => return self.settle(&self.ends[end], hero, path, rare),
         };
+        if self.is_rare(hero, path, rare) {
+            return self.lose(self.decisions[index].put[hero], hero, path);
+        }
         let lock = || totals[index].lock().expect("풀다가 패닉하지 않는다");
         let strategy = proportions(&lock().regrets);
         let action_values = self.follow(
@@ -939,7 +971,7 @@ impl TableGame {
             hero,
             path,
             |values| values,
-            |next, path| self.update(next, hero, discount, totals, path),
+            |next, path| self.update(next, hero, discount, totals, path, rare),
         );
         let mut node_values = [0.0; CLASSES];
         if self.index(self.decisions[index].seat) != hero {
@@ -965,24 +997,13 @@ impl TableGame {
     }
 
     fn measure(&self, strategy: &PreflopStrategy) -> TableValues {
-        let start = self.start();
         let decisions: Vec<_> = self.decisions.iter().map(|_| Mutex::new(None)).collect();
-        let worths: Vec<Worth> = (0..self.seats.len())
-            .map(|hero| self.judge(Next::Decision(0), hero, strategy, &decisions, &start))
-            .collect();
-        let mean = |values: &PerClass| -> f64 {
-            HandClass::all()
-                .map(|class| dealt(class) * values[class.index()])
-                .sum()
-        };
+        let worths = self.judge_all(strategy, Some(&decisions));
         let mut end_reaches = vec![0.0; self.ends.len()];
-        self.count_ends(Next::Decision(0), strategy, &start, &mut end_reaches);
+        self.count_ends(Next::Decision(0), strategy, &self.start(), &mut end_reaches);
         TableValues {
             average_evs: worths.iter().map(|worth| mean(&worth.average)).collect(),
-            deviation_gains: worths
-                .iter()
-                .map(|worth| mean(&worth.best) - mean(&worth.average))
-                .collect(),
+            deviation_gains: worths.iter().map(Worth::gain).collect(),
             decisions: decisions
                 .into_iter()
                 .map(|values| values.into_inner().expect("재다가 패닉하지 않는다"))
@@ -992,13 +1013,20 @@ impl TableGame {
         }
     }
 
+    fn judge_all(&self, strategy: &PreflopStrategy, report: Option<&Report>) -> Vec<Worth> {
+        let start = self.start();
+        (0..self.seats.len())
+            .map(|hero| self.judge(Next::Decision(0), hero, strategy, report, &start))
+            .collect()
+    }
+
     /// 한 번 순회하며 `hero`의 결정들을 `report`에 채운다.
     fn judge(
         &self,
         node: Next,
         hero: Index,
         strategy: &PreflopStrategy,
-        report: &[Mutex<Option<DecisionValues>>],
+        report: Option<&Report>,
         path: &Path,
     ) -> Worth {
         let settled = |values| Worth {
@@ -1007,7 +1035,7 @@ impl TableGame {
         };
         let index = match node {
             Next::Decision(index) => index,
-            Next::End(end) => return settled(self.settle(&self.ends[end], hero, path)),
+            Next::End(end) => return settled(self.settle(&self.ends[end], hero, path, 0.0)),
         };
         let frequencies = &strategy.frequencies[index];
         let worths = self.follow(index, frequencies, hero, path, settled, |next, path| {
@@ -1028,6 +1056,9 @@ impl TableGame {
                 *best = best.max(*value);
             }
         }
+        let Some(report) = report else {
+            return worth;
+        };
         let arrive = self.arrive(hero, path);
         let class_reach: PerClass = array::from_fn(|class| {
             let hand_class = HandClass::from_index(class).expect("169 미만이다");
@@ -1078,6 +1109,13 @@ impl TableGame {
             }
         }
     }
+}
+
+/// 받을 확률로 가중한 평균.
+fn mean(values: &PerClass) -> f64 {
+    HandClass::all()
+        .map(|class| dealt(class) * values[class.index()])
+        .sum()
 }
 
 /// 이 클래스를 받을 확률.
