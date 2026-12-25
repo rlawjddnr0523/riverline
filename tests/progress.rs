@@ -86,3 +86,43 @@ fn a_stopped_solve_keeps_what_it_has() {
         assert_eq!(stopped.node_at("check"), short.node_at("check"));
     }
 }
+
+/// 멈췄다가 이어서 풀어도 처음부터 한 번에 푼 것과 답이 같다.
+#[test]
+fn a_resumed_solve_matches_an_unbroken_one() {
+    let unbroken = solve(&spot()).unwrap();
+    let mut resumed = solve_until(&spot(), |event| match event {
+        Progress::Iterated { iterations: 7 } => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .unwrap();
+    assert_eq!(resumed.iterations(), 7);
+
+    let mut iterated = Vec::new();
+    resumed.resume(0.0, 20, |event| {
+        if let Progress::Iterated { iterations } = event {
+            iterated.push(iterations);
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(iterated, (8..=20).collect::<Vec<_>>());
+    assert_eq!(resumed.exploitability(), unbroken.exploitability());
+    for path in ["check", "check/bet75", "check/check/turn:3h"] {
+        assert_eq!(resumed.node_at(path), unbroken.node_at(path), "{path}");
+    }
+}
+
+/// 이미 목표에 닿았거나 최대 반복 횟수를 돌았으면 그대로 둔다. 목표를 낮추면 더 푼다.
+#[test]
+fn resuming_stops_at_the_new_target() {
+    let mut solution = solve(&spot()).unwrap();
+    let reached = solution.exploitability();
+    let mut ignore = |_: Progress<'_>| ControlFlow::Continue(());
+    solution.resume(reached, 1_000, &mut ignore);
+    solution.resume(0.0, 20, &mut ignore);
+    assert_eq!(solution.iterations(), 20);
+
+    solution.resume(reached / 4.0, 10_000, &mut ignore);
+    assert!(solution.exploitability() <= reached / 4.0);
+    assert!(solution.iterations() < 10_000);
+}

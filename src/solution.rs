@@ -84,74 +84,34 @@ pub fn solve_observed(
 
 /// [`solve_observed`]와 같고, `observe`가 [`ControlFlow::Break`]를 돌려주면 그때까지 마친 반복으로 답을
 /// 만들고 끝낸다. 목표까지 풀지 않은 답이므로 [`Solution::exploitability`]로 정확도를 확인해야 한다.
+/// [`Solution::resume`]으로 이어서 풀 수 있다.
 ///
 /// 멈추기 전에 하던 반복을 마치고, 필요하면 exploitability를 한 번 더 계산한다.
 pub fn solve_until(
     config: &SpotConfig,
-    mut observe: impl FnMut(Progress<'_>) -> ControlFlow<()>,
+    observe: impl FnMut(Progress<'_>) -> ControlFlow<()>,
 ) -> Result<Solution, SpotError> {
     let started = Instant::now();
     let spot = Spot::new(config)?;
     let layout = spot.layout();
     let runouts = spot.runouts(&layout);
     let board = Board::new(spot.board, &layout, &runouts);
-    let oop = spot.initial_reach(&layout, Player::Oop);
-    let ip = spot.initial_reach(&layout, Player::Ip);
     let street = spot.game_tree();
-    let mut tables = tables::zeroed(&street, &board);
-
-    let pool = thread_pool(spot.threads);
-
-    let mut values = [Player::Oop, Player::Ip].map(|player| zeros(layout.width(player)));
-    let mut iterations = 0;
-    let mut update_time = Duration::ZERO;
-    let exploitability = loop {
-        iterations += 1;
-        let discount = Discount::at(iterations);
-        let update_started = Instant::now();
-        pool.install(|| {
-            for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
-                let pass = Pass { hero, discount };
-                let values = &mut values[hero.index()];
-                dcfr::update(&street, &board, pass, &mut tables, own, opponent, values);
-            }
-        });
-
-        update_time += update_started.elapsed();
-        let stopped = observe(Progress::Iterated { iterations }).is_break();
-
-        let is_last = stopped || iterations == spot.max_iterations;
-        if is_last || iterations % CHECK_INTERVAL == 0 {
-            let root = View {
-                street: &street,
-                board: &board,
-                tables: &tables,
-            };
-            let exploitability = pool.install(|| exploitability(root, &oop, &ip));
-            let stopped = observe(Progress::Checked {
-                iterations,
-                exploitability,
-                first_choice: &first_choice(root, &layout, &spot),
-            });
-            if is_last || stopped.is_break() || exploitability <= spot.target_exploitability {
-                break exploitability;
-            }
-        }
-    };
-
-    Ok(Solution {
+    let mut solution = Solution {
+        tables: tables::zeroed(&street, &board),
         street,
-        tables,
         board,
-        pool,
+        pool: thread_pool(spot.threads),
         layout,
         spot,
-        exploitability,
-        iterations,
-        solve_time: started.elapsed(),
-        iteration_time: update_time / iterations,
-        peak_memory_bytes: memory::peak_memory_bytes(),
-    })
+        exploitability: f64::INFINITY,
+        iterations: 0,
+        solve_time: Duration::ZERO,
+        update_time: Duration::ZERO,
+        peak_memory_bytes: None,
+    };
+    solution.iterate(started, observe);
+    Ok(solution)
 }
 
 /// 트리를 순회하는 스레드의 스택 크기. 재귀로 순회하는 데다 기다리는 스레드가 다른 작업을 받아
@@ -329,11 +289,85 @@ pub struct Solution {
     exploitability: f64,
     iterations: u32,
     solve_time: Duration,
-    iteration_time: Duration,
+    /// 반복에 쓴 시간의 합.
+    update_time: Duration,
     peak_memory_bytes: Option<u64>,
 }
 
 impl Solution {
+    /// 풀이를 멈춘 곳에서 이어서 푼다. 처음부터 한 번에 푼 것과 답이 같다.
+    ///
+    /// 목표와 최대 반복 횟수는 `config`에서 정한 것 대신 새로 받은 것을 쓴다. `max_iterations`는
+    /// 처음부터 센 횟수다. 이미 목표에 닿았거나 그만큼 돌았으면 아무 일도 하지 않는다. `observe`는
+    /// [`solve_until`]과 같다.
+    ///
+    /// # Panics
+    ///
+    /// `target_exploitability`가 0 이상의 수가 아니면 패닉한다.
+    pub fn resume(
+        &mut self,
+        target_exploitability: f64,
+        max_iterations: u32,
+        observe: impl FnMut(Progress<'_>) -> ControlFlow<()>,
+    ) {
+        assert!(
+            target_exploitability >= 0.0,
+            "목표 exploitability는 0 이상이어야 합니다: {target_exploitability}"
+        );
+        self.spot.target_exploitability = target_exploitability;
+        self.spot.max_iterations = max_iterations;
+        if self.exploitability > target_exploitability && self.iterations < max_iterations {
+            self.iterate(Instant::now(), observe);
+        }
+    }
+
+    /// 목표나 최대 반복 횟수에 닿거나 `observe`가 멈추라고 할 때까지 반복한다. 적어도 한 번은 돈다.
+    fn iterate(
+        &mut self,
+        started: Instant,
+        mut observe: impl FnMut(Progress<'_>) -> ControlFlow<()>,
+    ) {
+        let [oop, ip] =
+            [Player::Oop, Player::Ip].map(|player| self.spot.initial_reach(&self.layout, player));
+        let mut values = [Player::Oop, Player::Ip].map(|player| zeros(self.layout.width(player)));
+        loop {
+            self.iterations += 1;
+            let iterations = self.iterations;
+            let discount = Discount::at(iterations);
+            let update_started = Instant::now();
+            let (street, board, tables) = (&self.street, &self.board, &mut self.tables);
+            self.pool.install(|| {
+                for (hero, own, opponent) in [(Player::Oop, &oop, &ip), (Player::Ip, &ip, &oop)] {
+                    let pass = Pass { hero, discount };
+                    let values = &mut values[hero.index()];
+                    dcfr::update(street, board, pass, tables, own, opponent, values);
+                }
+            });
+
+            self.update_time += update_started.elapsed();
+            let stopped = observe(Progress::Iterated { iterations }).is_break();
+
+            let is_last = stopped || iterations >= self.spot.max_iterations;
+            if is_last || iterations.is_multiple_of(CHECK_INTERVAL) {
+                let root = self.root_view();
+                self.exploitability = self.pool.install(|| exploitability(root, &oop, &ip));
+                let stopped = observe(Progress::Checked {
+                    iterations,
+                    exploitability: self.exploitability,
+                    first_choice: &first_choice(self.root_view(), &self.layout, &self.spot),
+                });
+                if is_last
+                    || stopped.is_break()
+                    || self.exploitability <= self.spot.target_exploitability
+                {
+                    break;
+                }
+            }
+        }
+        self.solve_time += started.elapsed();
+        self.peak_memory_bytes = memory::peak_memory_bytes();
+    }
+
     /// 최종 exploitability. 시작 팟 대비 비율이다.
     pub fn exploitability(&self) -> f64 {
         self.exploitability
@@ -351,7 +385,7 @@ impl Solution {
 
     /// 반복 한 번(두 플레이어의 누적값 갱신)에 걸린 평균 시간. exploitability 계산은 뺀다.
     pub fn iteration_time(&self) -> Duration {
-        self.iteration_time
+        self.update_time / self.iterations
     }
 
     /// 풀이를 마쳤을 때까지 이 프로세스가 가장 많이 썼던 메모리. 같은 프로세스에서 앞서 한 일도
