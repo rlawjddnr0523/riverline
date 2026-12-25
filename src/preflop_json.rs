@@ -193,7 +193,7 @@ impl Progress {
     /// 이 묶음에 남은 시간. 길마다 목표 정확도가 달라 속도도 따로 잰다. 아직 풀지 않은 길은 지금까지의
     /// 평균으로 본다.
     fn remaining(&self, remaining: &[(&str, u64)]) -> String {
-        let rate = |(bytes, seconds): (u64, f64)| (bytes > 0).then(|| seconds / bytes as f64);
+        let rate = |(bytes, seconds): (u64, f64)| (bytes > 0).then_some(seconds / bytes as f64);
         let all = self
             .solved
             .values()
