@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gto_solver::{
-    Action, BetTree, FlopEntry, HandClass, NodeDetails, PathError, Player, PreflopActions,
-    PreflopFlop, PreflopGame, PreflopSolveConfig, Range, SavedNodeError, SavedSolution, Solution,
-    SpotConfig, check_node_path, estimate, parse_cards,
+    Action, BetTree, CardSet, Combo, FlopEntry, HandCategory, HandClass, NodeDetails, PathError,
+    Player, PreflopActions, PreflopFlop, PreflopGame, PreflopSolveConfig, Range, SavedSolution,
+    Solution, SpotConfig, check_node_path, estimate, parse_cards,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::library::{Library, Title};
-use crate::workbench::{Finished, WorkError, Workbench};
+use crate::practice::{self, Dice, Ending, Stop};
+use crate::workbench::{Finished, Workbench};
 
 /// 플랍 이후를 모를 때 먼저 행동하는 BB가 자기 승률에서 챙기는 몫의 비율. 엔진이 되풀이를 시작할 때
 /// 쓰는 값과 같다.
@@ -151,6 +152,7 @@ impl Api {
             ("POST", "stop") => self.bench.stop().map(|()| json!({})).map_err(Refusal::from),
             ("POST", "resume") => self.resume(body),
             ("GET", "node") => self.node(query),
+            ("POST", "practice") => self.practice(body),
             ("GET", "situations") => self.situations(query),
             ("GET", "library") => Ok(json!(self.library.list())),
             ("POST", "open") => self.open(body),
@@ -288,24 +290,71 @@ impl Api {
 
     fn node(&self, query: &str) -> Result<Value, Refusal> {
         let path = parameter(query, "path").ok_or("경로를 읽을 수 없습니다")?;
+        let spot = self.shown_spot()?;
+        if let Err(PathError::AwaitingCard { street, .. }) = check_node_path(&spot, &path)? {
+            return Ok(json!({ "card": street }));
+        }
+        let (details, exploitability) = self.details(&path)?;
+        let next = next_steps(&spot, &path, &details)?;
+        Ok(node_json(&details, exploitability, &next))
+    }
+
+    /// 연 판의 설정.
+    fn shown_spot(&self) -> Result<SpotConfig, Refusal> {
+        match &*lock(&self.shown) {
+            Some(Shown::Saved { solution, .. }) => Ok(solution.config().clone()),
+            _ => Ok(self.bench.spot()?),
+        }
+    }
+
+    /// 연 판에서 `path`의 전략과 그 답의 exploitability.
+    fn details(&self, path: &str) -> Result<(NodeDetails, f64), Refusal> {
         if let Some(Shown::Saved { title, solution }) = &mut *lock(&self.shown) {
-            return match solution.node_at(&path) {
-                Ok(details) => {
-                    let next = next_steps(solution.config(), &path, &details)?;
-                    Ok(node_json(&details, title.exploitability, &next))
-                }
-                Err(SavedNodeError::Path(error)) => awaited_card(error),
-                Err(error) => Err(error.into()),
-            };
+            return Ok((solution.node_at(path)?, title.exploitability));
         }
-        match self.bench.node(&path) {
-            Ok((details, exploitability)) => {
-                let next = next_steps(&self.bench.spot()?, &path, &details)?;
-                Ok(node_json(&details, exploitability, &next))
-            }
-            Err(WorkError::Path(error)) => awaited_card(error),
-            Err(error) => Err(error.into()),
+        Ok(self.bench.node(path)?)
+    }
+
+    /// 연습할 패를 나눠 주거나(`hands`가 없을 때), 내가 고른 행동 다음을 이어 간다. 내가 고를 차례나 판의
+    /// 끝까지 간다. 판의 상태는 화면이 들고 있다가 그대로 돌려준다.
+    fn practice(&self, body: &[u8]) -> Result<Value, Refusal> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Practice {
+            hero: Side,
+            hands: Option<[String; 2]>,
+            #[serde(default)]
+            path: String,
         }
+        let Practice {
+            hero,
+            hands,
+            mut path,
+        } = serde_json::from_slice(body)?;
+        let spot = self.shown_spot()?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let mut dice = Dice::new(now.unwrap_or_default().as_nanos() as u64);
+        let hands = match hands {
+            Some(hands) => read_hands(&spot, &hands, &path)?,
+            None => practice::deal(&spot, &mut dice)
+                .ok_or("이 레인지로는 두 사람의 패를 나눌 수 없습니다")?,
+        };
+        let stop = practice::advance(&spot, hands, hero.into(), &mut path, &mut dice, |path| {
+            Ok::<_, Refusal>(self.details(path)?.0)
+        })?;
+        let hands_json = hands.map(|hand| hand.to_string());
+        Ok(match stop {
+            Stop::Decision(details) => json!({
+                "hands": hands_json,
+                "path": path,
+                "decision": decision_json(&details, hands[side_index(hero)]),
+            }),
+            Stop::Over(ending) => json!({
+                "hands": hands_json,
+                "path": path,
+                "over": ending_json(&ending),
+            }),
+        })
     }
 
     /// `stack`에서 프리플랍 상황마다 핸드 하나에서 나올 확률. 풀 수 없을 만큼 드물면 `null`이다.
@@ -382,10 +431,7 @@ impl Api {
                     ip_range: range("나중에 행동하는 쪽", ip)?,
                     starting_pot: *pot,
                     effective_stack: *stack,
-                    previous_aggressor: aggressor.map(|side| match side {
-                        Side::Oop => Player::Oop,
-                        Side::Ip => Player::Ip,
-                    }),
+                    previous_aggressor: aggressor.map(Player::from),
                     ..spot
                 })
             }
@@ -444,11 +490,81 @@ struct Named {
     id: String,
 }
 
-/// 결정이 없는 경로가 다음 카드를 고를 차례라서면 그 거리의 이름을 알려 준다.
-fn awaited_card(error: PathError) -> Result<Value, Refusal> {
-    match error {
-        PathError::AwaitingCard { street, .. } => Ok(json!({ "card": street })),
-        error => Err(error.into()),
+impl From<Side> for Player {
+    fn from(side: Side) -> Player {
+        match side {
+            Side::Oop => Player::Oop,
+            Side::Ip => Player::Ip,
+        }
+    }
+}
+
+fn side_index(side: Side) -> usize {
+    match side {
+        Side::Oop => 0,
+        Side::Ip => 1,
+    }
+}
+
+/// 화면이 돌려준 두 사람의 패. 서로나 깔린 카드와 겹치면 거절한다.
+fn read_hands(spot: &SpotConfig, hands: &[String; 2], path: &str) -> Result<[Combo; 2], Refusal> {
+    let mut seen: CardSet = practice::board_at(spot, path).into_iter().collect();
+    let mut read = |text: &String| {
+        let cards = parse_cards(text).ok()?;
+        let [a, b] = cards[..] else { return None };
+        let hand = Combo::new(a, b).filter(|hand| !hand.overlaps(seen))?;
+        seen.insert(a);
+        seen.insert(b);
+        Some(hand)
+    };
+    match (read(&hands[0]), read(&hands[1])) {
+        (Some(oop), Some(ip)) => Ok([oop, ip]),
+        _ => Err(Refusal("두 사람의 패를 읽을 수 없습니다".into())),
+    }
+}
+
+/// 연습에서 내가 고를 차례. 내 패의 행동별 비율과 EV를 함께 준다.
+fn decision_json(details: &NodeDetails, hand: Combo) -> Value {
+    let strategy = &details.strategy;
+    let mine = strategy
+        .combos
+        .iter()
+        .zip(&details.action_evs)
+        .find(|(combo, _)| combo.combo == hand);
+    // 시작할 때 들고 있던 패 가운데 전략대로 여기까지 오는 몫. 작으면 드문 상황이라 덜 정확하다.
+    let sum = |value: fn(&gto_solver::ComboStrategy) -> f32| -> f64 {
+        strategy.combos.iter().map(|c| f64::from(value(c))).sum()
+    };
+    json!({
+        "actions": strategy.actions.iter().map(Action::to_string).collect::<Vec<_>>(),
+        "frequencies": mine.map(|(combo, _)| &combo.frequencies),
+        "evs": mine.map(|(_, evs)| evs),
+        "equity": mine.and_then(|(combo, _)| combo.equity),
+        "share": sum(|c| c.reach) / sum(|c| c.weight),
+    })
+}
+
+/// 연습하던 판의 끝. 승자와 족보는 먼저 하는 쪽부터 0과 1로 적는다.
+fn ending_json(ending: &Ending) -> Value {
+    json!({
+        "board": ending.board.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "winner": ending.winner.map(|player| match player { Player::Oop => 0, Player::Ip => 1 }),
+        "categories": ending.categories.map(|both| both.map(category_name)),
+        "results": ending.results,
+    })
+}
+
+fn category_name(category: HandCategory) -> &'static str {
+    match category {
+        HandCategory::HighCard => "하이카드",
+        HandCategory::OnePair => "원페어",
+        HandCategory::TwoPair => "투페어",
+        HandCategory::Trips => "트리플",
+        HandCategory::Straight => "스트레이트",
+        HandCategory::Flush => "플러시",
+        HandCategory::FullHouse => "풀하우스",
+        HandCategory::Quads => "포카드",
+        HandCategory::StraightFlush => "스트레이트 플러시",
     }
 }
 
@@ -703,6 +819,80 @@ mod tests {
         assert_eq!(api.handle("GET", "node", "path=", b"").status, 200);
         assert_eq!(api.handle("GET", "library", "", b"").body, json!([]));
         std::fs::remove_file(&api.folder).unwrap();
+    }
+
+    /// 내가 늘 가장 자주 하는 행동을 골라 판이 끝날 때까지 친다. 저장해 둔 판에서도 된다.
+    #[test]
+    fn a_practice_hand_is_played_to_the_end() {
+        let api = bench("practice", 1 << 30);
+        assert_eq!(
+            post(&api, "practice", &json!({ "hero": "oop" })).status,
+            400
+        );
+        let mut request = river(0.02);
+        request["board"] = "Ks7d2c5h".into();
+        post(&api, "solve", &request);
+        finish(&api);
+        let list = api.handle("GET", "library", "", b"").body;
+        let mut decisions = 0;
+        for number in 0..40 {
+            if number == 20 {
+                assert_eq!(
+                    post(&api, "open", &json!({ "id": list[0]["id"] })).status,
+                    200
+                );
+            }
+            let hero = ["oop", "ip"][number % 2];
+            let mut turn = post(&api, "practice", &json!({ "hero": hero }));
+            loop {
+                assert_eq!(turn.status, 200, "{turn:?}");
+                let Reply { body, .. } = &turn;
+                let path = body["path"].as_str().unwrap();
+                let Some(decision) = body.get("decision") else {
+                    break;
+                };
+                decisions += 1;
+                let frequencies = decision["frequencies"].as_array().unwrap();
+                let actions = decision["actions"].as_array().unwrap();
+                assert_eq!(frequencies.len(), actions.len());
+                assert_eq!(decision["evs"].as_array().unwrap().len(), actions.len());
+                assert!(decision["share"].as_f64().unwrap() > 0.0);
+                let most = (0..actions.len())
+                    .max_by(|&a, &b| {
+                        let of = |i: usize| frequencies[i].as_f64().unwrap();
+                        of(a).total_cmp(&of(b))
+                    })
+                    .unwrap();
+                let action = actions[most].as_str().unwrap();
+                let path = format!("{path}/{action}");
+                turn = post(
+                    &api,
+                    "practice",
+                    &json!({ "hero": hero, "hands": body["hands"], "path": path.trim_start_matches('/') }),
+                );
+            }
+            let over = &turn.body["over"];
+            let results: Vec<f64> = serde_json::from_value(over["results"].clone()).unwrap();
+            assert!((results[0] + results[1] - 10.0).abs() < 1e-9, "{over}");
+            if !over["categories"].is_null() {
+                assert_eq!(over["board"].as_array().unwrap().len(), 5);
+            }
+        }
+        assert!(decisions > 20, "{decisions}");
+
+        let refused = |hands: [&str; 2], path: &str| {
+            let body = json!({ "hero": "oop", "hands": hands, "path": path });
+            assert_eq!(
+                post(&api, "practice", &body).status,
+                400,
+                "{hands:?} {path}"
+            );
+        };
+        refused(["AsAd", "AsQs"], "");
+        refused(["KsKd", "QdQh"], "");
+        refused(["AsA", "QdQh"], "");
+        refused(["AsAd", "QdQh"], "check/check/river:Qd");
+        refused(["AsAd", "QdQh"], "check/jump");
     }
 
     #[test]

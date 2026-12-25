@@ -5,6 +5,7 @@
 mod api;
 mod http;
 mod library;
+mod practice;
 mod workbench;
 
 use std::net::{Ipv4Addr, TcpListener};

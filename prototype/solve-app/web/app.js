@@ -22,9 +22,10 @@ const ENTRIES = {
 let spot = null;
 /**
  * 보고 있는 곳. `node`는 `path`의 결정이거나, 카드를 고를 차례면 `{ card }`다. `wanted`는 마지막으로 가려고 한
- * 곳이고, 그 답을 기다리는 동안 `waiting`이 참이다.
+ * 곳이고, 그 답을 기다리는 동안 `waiting`이 참이다. `kept`는 연습하다 보러 온 곳과 그때 들고 있던 패다. 그 패는
+ * 드물어도 보여 준다.
  */
-const view = { path: "", hand: null, node: null, exploitability: Infinity, wanted: "", waiting: false, asked: 0 };
+const view = { path: "", hand: null, kept: null, node: null, exploitability: Infinity, wanted: "", waiting: false, asked: 0 };
 /** 지금 풀이가 멈출 오차. 처음에는 `TARGET`이고 더 정밀하게 풀면 낮아진다. */
 let goal = TARGET;
 /** 진행을 물은 기록: [걸린 시간(초), 오차]. 남은 시간을 어림한다. */
@@ -227,7 +228,7 @@ function open(status) {
     title: titleOf(from),
     guessed: preflop,
   };
-  Object.assign(view, { path: "", hand: null, node: null, exploitability: Infinity, wanted: "", waiting: false });
+  Object.assign(view, { path: "", hand: null, kept: null, node: null, exploitability: Infinity, wanted: "", waiting: false });
   history = [];
   $("setup").hidden = true;
   $("library").hidden = true;
@@ -235,6 +236,7 @@ function open(status) {
   $("result").hidden = true;
   $("main").replaceChildren();
   $("side").hidden = true;
+  resetPractice();
   showProgress(status);
   watch();
 }
@@ -297,6 +299,7 @@ function showProgress({ progress, saveError }) {
   $("stop").hidden = state !== "solving";
   $("resume").hidden = state !== "stopped";
   $("finer").hidden = !done;
+  $("play").hidden = !known || exploitability > ROUGH;
   $("again").hidden = state === "solving";
 }
 
@@ -451,7 +454,7 @@ async function go(path) {
 function render() {
   const { path, node } = view;
   const at = follow(path);
-  $("result").hidden = false;
+  $("result").hidden = practice.on;
   $("about").textContent = `${spot.title}. 처음 팟 ${bb(spot.pot)}, 처음에 남은 칩 ${bb(spot.stack)}.`
     + (spot.guessed ? " 두 사람의 시작 패는 승률로 어림한 플랍 전 전략에서 왔습니다." : "");
   renderBoard(at);
@@ -462,17 +465,18 @@ function render() {
   const groups = classes(node);
   if (Object.keys(groups).length === 0) {
     $("side").hidden = true;
-    $("question").textContent = `${spot.players[player]}는 이 전략으로는 여기까지 오지 않습니다.`;
+    $("question").textContent = `전략대로라면 여기까지 오지 않습니다. ${spot.players[player]}에게는 이 길로 오는 패가 없습니다.`;
     return $("main").replaceChildren();
   }
   const most = Math.max(...Object.values(groups).map((group) => group.share));
-  const visible = (name) => groups[name] && most > 0 && groups[name].share / most >= EMPTY_SHARE;
+  const visible = (name) => groups[name] && most > 0 && (groups[name].share / most >= EMPTY_SHARE || name === view.kept?.hand);
   if (!visible(view.hand)) {
     view.hand = Object.keys(groups).filter(visible).sort((a, b) => groups[b].reach - groups[a].reach)[0];
   }
   const facing = at.bets[1 - player] - at.bets[player];
   $("question").textContent = `${spot.players[player]}의 차례입니다. `
-    + (facing > 0 ? `상대가 ${bb(facing)}를 더 걸었습니다. 어떤 패로 무엇을 할까요?` : "먼저 걸지, 체크할지 고릅니다.");
+    + (facing > 0 ? `상대가 ${bb(facing)}를 더 걸었습니다. 어떤 패로 무엇을 할까요?` : "먼저 걸지, 체크할지 고릅니다.")
+    + (view.kept?.path === path && !groups[view.kept.hand] ? ` 전략대로라면 연습에서 든 ${view.kept.hand}로는 여기까지 오지 않습니다.` : "");
   renderMatrix(at, node, groups, most, visible);
   renderActions(at, node);
   renderHand(at, node, groups[view.hand]);
@@ -633,11 +637,13 @@ $("shuffle").onclick = shuffle;
 $("stop").onclick = () => ask("stop", {}).catch((error) => { $("state").textContent = error.message; });
 $("resume").onclick = () => resume(goal);
 $("finer").onclick = () => resume(view.exploitability / 3);
+$("play").onclick = () => (practice.on ? leavePractice(view.path) : enterPractice());
 $("again").onclick = () => {
   watching += 1;
   $("setup").hidden = false;
   $("progress").hidden = true;
   $("result").hidden = true;
+  resetPractice();
   changed();
   loadLibrary();
 };

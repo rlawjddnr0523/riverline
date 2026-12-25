@@ -58,7 +58,7 @@
 
   <section class="panel" id="library" hidden>
     <h2>저장해 둔 판</h2>
-    <ul id="saved"></ul>
+    <ul class="rows" id="saved"></ul>
   </section>
 
   <section class="panel progress" id="progress" hidden>
@@ -68,8 +68,31 @@
       <button type="button" id="stop">멈추기</button>
       <button type="button" id="resume">이어서 풀기</button>
       <button type="button" id="finer">더 정밀하게</button>
+      <button type="button" id="play">직접 쳐 보기</button>
       <button type="button" id="again">다른 판 고르기</button>
     </p>
+  </section>
+
+  <section id="practice" hidden>
+    <p class="about" id="tally"></p>
+    <div class="layout">
+      <section>
+        <div class="board" id="table"></div>
+        <p id="story"></p>
+        <div class="board" id="mine"></div>
+        <p class="question" id="prompt" aria-live="polite"></p>
+        <div id="choices"></div>
+      </section>
+      <aside>
+        <section class="panel">
+          <label class="field">내 자리
+            <select id="seat"><option value="">번갈아</option><option value="0">먼저 하는 쪽</option><option value="1">나중에 하는 쪽</option></select>
+          </label>
+          <p class="note">다음 판부터 바뀝니다.</p>
+        </section>
+        <section class="panel" id="regrets" hidden><h2>아쉬웠던 결정</h2><ul class="rows" id="mistakes"></ul></section>
+      </aside>
+    </div>
   </section>
 
   <section id="result" hidden>
@@ -88,6 +111,7 @@
     </div>
   </section>
 </main>
+<script src="practice.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
