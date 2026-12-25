@@ -71,13 +71,17 @@ async function proceed(coming) {
 
 function choose(index) {
   const { turn, hero } = practice;
+  const at = follow(turn.path);
   const loss = lossOf(turn.decision.evs, index);
-  const action = label(follow(turn.path), hero, turn.decision.actions[index]);
+  const action = turn.decision.actions[index];
   practice.chosen = index;
   if (loss !== null) practice.losses.push(loss);
-  addScore(practice.score, loss, { path: turn.path, hand: turn.hands[hero], action });
+  addScore(practice.score, loss, { path: turn.path, hand: turn.hands[hero], action: label(at, hero, action) });
+  const { board, pot, stack } = spot;
+  const facing = at.bets[1 - hero] > at.bets[hero];
+  remember({ kind: "flop", board: board.join(""), pot, stack, path: turn.path, facing }, turn.hands[hero], action, loss);
   // 채점을 읽는 동안 상대의 대답을 받아 둔다. 거절당하면 '계속'을 누를 때 알린다.
-  const path = join(turn.path, turn.decision.actions[index]);
+  const path = join(turn.path, action);
   practice.coming = ask("practice", { hero: SIDES[hero], hands: turn.hands, path });
   practice.coming.catch(() => {});
   renderPractice();

@@ -180,17 +180,7 @@ function renderLibrary(entries) {
     const show = element("button", "", "열기");
     show.type = "button";
     show.onclick = () => ask("open", { id }).then(open, complain);
-    const remove = element("button", "", "지우기");
-    remove.type = "button";
-    remove.onclick = () => {
-      // 한 번 더 눌러야 지운다.
-      if (remove.textContent === "지우기") {
-        remove.textContent = "정말 지울까요?";
-        setTimeout(() => { remove.textContent = "지우기"; }, 4000);
-      } else {
-        ask("delete", { id }).then(renderLibrary, complain);
-      }
-    };
+    const remove = sureButton("지우기", "정말 지울까요?", () => ask("delete", { id }).then(renderLibrary, complain));
     row.append(...board.match(/../g).map((name) => card(name)), what, show, remove);
     return row;
   }));
@@ -580,15 +570,18 @@ function pickAnother() {
   loadLibrary();
 }
 
-/** 주소의 `#` 다음에 적힌 화면을 보여 준다. */
+/** 화면의 이름. 주소의 `#` 다음에 적는다. */
+const PAGES = ["preflop", "flop", "records"];
+
+/** 주소에 적힌 화면을 보여 준다. */
 function showPage() {
-  const flop = location.hash === "#flop";
-  $("flopPage").hidden = !flop;
-  $("preflopPage").hidden = flop;
-  for (const [tab, on] of [["flopTab", flop], ["preflopTab", !flop]]) {
-    if (on) $(tab).setAttribute("aria-current", "page");
-    else $(tab).removeAttribute("aria-current");
+  const page = PAGES.find((name) => location.hash === `#${name}`) ?? PAGES[0];
+  for (const name of PAGES) {
+    $(`${name}Page`).hidden = name !== page;
+    if (name === page) $(`${name}Tab`).setAttribute("aria-current", "page");
+    else $(`${name}Tab`).removeAttribute("aria-current");
   }
+  if (page === "records") renderRecords();
 }
 
 $("setup").addEventListener("submit", start);
@@ -606,7 +599,7 @@ addEventListener("hashchange", showPage);
 
 async function begin() {
   try {
-    const [found, status] = await Promise.all([ask("stacks"), ask("status")]);
+    const [found, status] = await Promise.all([ask("stacks"), ask("status"), loadRecords()]);
     stacks = found;
     // 화면을 새로 열어도 풀던 판을 이어서 본다.
     if (status && !location.hash) location.replace("#flop");

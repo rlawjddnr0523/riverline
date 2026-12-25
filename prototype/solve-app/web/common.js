@@ -75,6 +75,21 @@ function buttons(...pairs) {
   return row;
 }
 
+/** 한 번 더 눌러야 `action`을 하는 단추. 잠시 뒤에 처음으로 돌아간다. */
+function sureButton(text, sure, action) {
+  const button = element("button", "", text);
+  button.type = "button";
+  button.onclick = () => {
+    if (button.textContent === sure) {
+      action();
+    } else {
+      button.textContent = sure;
+      setTimeout(() => { button.textContent = text; }, 4000);
+    }
+  };
+  return button;
+}
+
 /** 행동의 색. */
 function kind(action) {
   if (action === "fold") return "fold";
@@ -188,7 +203,7 @@ function verdictOf(loss, pot) {
 
 const newScore = () => ({ count: 0, good: 0, total: 0, mistakes: [] });
 
-/** `mistake`는 아쉬웠던 결정으로 적어 둘 것이다. */
+/** `mistake`는 아쉬웠던 결정으로 보여 줄 것이다. */
 function addScore(score, loss, mistake) {
   if (loss === null) return;
   score.count += 1;

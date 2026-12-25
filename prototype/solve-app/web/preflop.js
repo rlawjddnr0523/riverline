@@ -59,6 +59,12 @@ function placesTo(path) {
   return places;
 }
 
+/** 누가 어떤 상황에서 고르는지 한마디로 적는다. */
+function pathName(path) {
+  const steps = placesTo(path).slice(1).map(([text]) => text);
+  return steps.length === 0 ? "SB의 첫 선택" : `${steps.join(" → ")} 다음 ${steps.length % 2 === 0 ? "SB" : "BB"}의 선택`;
+}
+
 // ───────── 표 ─────────
 
 function startPreflop() {
@@ -201,24 +207,55 @@ function drawQuestion({ decisions }, only) {
   const common = Object.keys(decisions).filter((path) => decisions[path].reach >= RARE_REACH);
   const path = common.includes(only) ? only : pick(common, (path) => decisions[path].reach);
   const { hands } = decisions[path];
-  const name = pick(Object.keys(hands), (name) => hands[name][0]);
+  return askAbout(path, pick(Object.keys(hands), (name) => hands[name][0]));
+}
+
+/** 무늬를 아무거나 골라 문제로 만든다. */
+function askAbout(path, name) {
   const suits = Object.keys(SUITS);
   const first = pick(suits, () => 1);
   const second = name[2] === "s" ? first : pick(suits.filter((suit) => suit !== first), () => 1);
   return { path, name, hand: name[0] + first + name[1] + second };
 }
 
+/** 틀렸던 문제 하나. 다른 것이 있으면 방금 푼 문제는 다시 내지 않는다. 없으면 `null`이다. */
+function drawMissed() {
+  const { question } = quiz;
+  const missed = missedAt(chart.stack);
+  const others = missed.filter(({ path, name }) => path !== question?.path || name !== question?.name);
+  const found = pick(others.length > 0 ? others : missed, () => 1);
+  return found ? askAbout(found.path, found.name) : null;
+}
+
 function nextQuestion() {
-  quiz.question = drawQuestion(chart.table, $("quizScope").value === "here" ? chart.path : undefined);
-  quiz.chosen = null;
+  const scope = $("quizScope");
+  let question = scope.value === "missed" ? drawMissed() : null;
+  if (!question) {
+    if (scope.value === "missed") scope.value = "";
+    question = drawQuestion(chart.table, scope.value === "here" ? chart.path : undefined);
+  }
+  Object.assign(quiz, { question, chosen: null });
   renderPreflop();
+}
+
+/** `stack`에서 맞혀 보기를 시작한다. `scope`는 낼 문제(`quizScope`의 값)이고, `path`는 보던 상황이 된다. */
+function practiceAt(stack, scope, path = chart.path) {
+  chart.path = path;
+  $("quizScope").value = scope;
+  quiz.on = true;
+  location.hash = "#preflop";
+  scrollTo(0, 0);
+  showStack(stack);
 }
 
 function answerQuiz(index) {
   const { path, name, hand } = quiz.question;
   const { actions, hands } = chart.table.decisions[path];
+  const { stack } = chart;
+  const loss = lossOf(hands[name][2], index);
   quiz.chosen = index;
-  addScore(quiz.score, lossOf(hands[name][2], index), { stack: chart.stack, path, hand, action: preflopLabel(actions[index]) });
+  addScore(quiz.score, loss, { stack, path, hand, action: preflopLabel(actions[index]) });
+  remember({ kind: "preflop", stack, path }, hand, actions[index], loss);
   renderQuiz();
   $("quizChoices").querySelector("button").focus();
 }
@@ -240,9 +277,12 @@ function renderQuiz() {
   const hero = stepsOf(path).length % 2;
   const bets = paid(stack, path);
 
-  const here = $("quizScope").options[1];
-  here.textContent = `보던 상황만: ${chart.path ? `${placesTo(chart.path).slice(1).map(([text]) => text).join(" → ")} 다음` : "SB의 첫 행동"}`;
+  const [, here, missed] = $("quizScope").options;
+  here.textContent = `보던 상황만: ${pathName(chart.path)}`;
   here.disabled = table.decisions[chart.path].reach < RARE_REACH;
+  const left = missedAt(stack).length;
+  missed.textContent = `틀렸던 문제만 (${left}개)`;
+  missed.disabled = left === 0;
   $("quizTally").textContent = score.count > 0 ? scoreText(score)
     : "실제로 오는 만큼 자주 문제를 냅니다. 무엇을 할지 고르면 얼마나 좋은 선택이었는지 알려 드립니다.";
   $("quizRegrets").hidden = score.mistakes.length === 0;
@@ -265,6 +305,9 @@ function renderQuiz() {
   const notes = [EV_NOTE];
   if (loss !== null && loss <= SIMILAR_BB && frequencies[chosen] < 0.05) {
     notes.unshift("전략이 이 패로 거의 고르지 않는 행동이지만, 손익은 가장 좋은 행동과 거의 같습니다.");
+  }
+  if ($("quizScope").value === "missed" && left === 0) {
+    notes.unshift("틀렸던 문제를 모두 다시 맞혔습니다. 다음부터는 모든 상황을 섞어서 냅니다.");
   }
   $("quizChoices").replaceChildren(
     buttons(["다음 문제", nextQuestion], ["이 상황의 표 보기", () => showAnswer({ stack, path, hand })]),

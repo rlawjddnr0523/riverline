@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::library::{Library, Title};
 use crate::practice::{self, Dice, Ending, Stop};
 use crate::preflop::{Origin, Table, Tables};
+use crate::records::{Record, Records};
 use crate::workbench::{Finished, Workbench};
 
 /// 화면에서 고를 수 있는 시작 스택(bb).
@@ -101,6 +102,7 @@ pub struct Api {
     /// 마지막으로 연 판. 화면을 새로 열어도 이어서 볼 수 있게 한다.
     shown: Mutex<Option<Shown>>,
     tables: Tables,
+    records: Records,
 }
 
 enum Shown {
@@ -126,14 +128,16 @@ struct Kept {
 }
 
 impl Api {
-    /// 예상 메모리가 `memory_limit`바이트를 넘는 스팟은 풀지 않는다. 다 푼 판은 `library`에 저장한다.
-    pub fn new(memory_limit: u64, library: Library, tables: Tables) -> Api {
+    /// 예상 메모리가 `memory_limit`바이트를 넘는 스팟은 풀지 않는다. 다 푼 판은 `library`에 저장하고, 연습에서 내린
+    /// 결정은 `records`에 적는다.
+    pub fn new(memory_limit: u64, library: Library, tables: Tables, records: Records) -> Api {
         Api {
             bench: Workbench::default(),
             memory_limit,
             library: Arc::new(library),
             shown: Mutex::default(),
             tables,
+            records,
         }
     }
 
@@ -152,6 +156,17 @@ impl Api {
             ("GET", "library") => Ok(json!(self.library.list())),
             ("POST", "open") => self.open(body),
             ("POST", "delete") => self.delete(body),
+            ("GET", "records") => self
+                .records
+                .all()
+                .map(|all| json!(all))
+                .map_err(Refusal::from),
+            ("POST", "record") => self.record(body),
+            ("POST", "forget") => self
+                .records
+                .clear()
+                .map(|()| json!([]))
+                .map_err(Refusal::from),
             _ => {
                 return Reply {
                     status: 404,
@@ -357,6 +372,18 @@ impl Api {
                 "over": ending_json(&ending),
             }),
         })
+    }
+
+    /// 연습에서 내린 결정 하나를 적는다.
+    fn record(&self, body: &[u8]) -> Result<Value, Refusal> {
+        let record: Record = serde_json::from_slice(body)?;
+        let hand = parse_cards(&record.hand)?;
+        let is_hand = matches!(hand[..], [a, b] if a != b);
+        if !is_hand || record.loss < 0.0 {
+            return Err(Refusal("연습한 결정을 읽을 수 없습니다".into()));
+        }
+        self.records.add(&record)?;
+        Ok(json!({}))
     }
 
     /// 고를 수 있는 스택과, 그 표가 어림한 것인지.
@@ -722,6 +749,7 @@ mod tests {
                 memory_limit,
                 Library::new(folder.clone()),
                 Tables::default(),
+                Records::new(folder.join("records.jsonl")),
             ),
             folder,
         }
@@ -847,6 +875,35 @@ mod tests {
         assert_eq!(post(&api, "delete", &id).body, json!([]));
         assert_eq!(post(&api, "open", &id).status, 400);
         assert_eq!(post(&api, "open", &json!({ "id": "../x" })).status, 400);
+    }
+
+    /// 연습에서 내린 결정은 남고, 지우라고 하면 없어진다.
+    #[test]
+    fn practice_decisions_are_recorded() {
+        let api = bench("records", 1 << 30);
+        let all = || api.handle("GET", "records", "", b"").body;
+        assert_eq!(all(), json!([]));
+        let decision = json!({
+            "at": 1, "place": { "kind": "preflop", "stack": 10.0, "path": "limp" },
+            "hand": "Ah5h", "action": "raise3bb", "loss": 0.25,
+        });
+        assert_eq!(post(&api, "record", &decision).status, 200);
+        assert_eq!(all(), json!([decision]));
+        for (name, value) in [
+            ("hand", json!("AhAh")),
+            ("hand", json!("Ah")),
+            ("loss", json!(-0.1)),
+            ("loss", json!(null)),
+            ("place", json!({ "kind": "preflop", "stack": 10.0 })),
+            ("other", json!(1)),
+        ] {
+            let mut wrong = decision.clone();
+            wrong[name] = value;
+            assert_eq!(post(&api, "record", &wrong).status, 400, "{wrong}");
+        }
+        assert_eq!(all(), json!([decision]));
+        assert_eq!(post(&api, "forget", &json!({})).body, json!([]));
+        assert_eq!(all(), json!([]));
     }
 
     /// 저장할 수 없어도 답은 볼 수 있고, 왜 저장하지 못했는지 알려 준다.

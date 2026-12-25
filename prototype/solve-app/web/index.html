@@ -10,7 +10,7 @@
 <main>
   <header>
     <h1>riverline</h1>
-    <nav class="tabs" aria-label="화면"><a href="#preflop" id="preflopTab">플랍 전 전략</a><a href="#flop" id="flopTab">직접 풀기</a></nav>
+    <nav class="tabs" aria-label="화면"><a href="#preflop" id="preflopTab">플랍 전 전략</a><a href="#flop" id="flopTab">직접 풀기</a><a href="#records" id="recordsTab">내 기록</a></nav>
   </header>
 
   <div id="preflopPage" hidden>
@@ -47,7 +47,7 @@
       <aside>
         <section class="panel">
           <label class="field wide">낼 문제
-            <select id="quizScope"><option value="">모든 상황을 섞어서</option><option value="here">보던 상황만</option></select>
+            <select id="quizScope"><option value="">모든 상황을 섞어서</option><option value="here">보던 상황만</option><option value="missed">틀렸던 문제만</option></select>
           </label>
         </section>
         <section class="panel" id="quizRegrets" hidden><h2>아쉬웠던 결정</h2><ul class="rows mistakes" id="quizMistakes"></ul></section>
@@ -154,8 +154,23 @@
     </div>
   </section>
   </div>
+
+  <div id="recordsPage" hidden>
+  <p class="about">'맞혀 보기'와 '직접 쳐 보기'에서 고른 것을 이 컴퓨터에만 적어 둡니다. 손해는 가장 좋은 행동보다 평균 얼마를 덜 버는지입니다.</p>
+  <p class="error" id="recordProblem" role="alert"></p>
+  <p id="recordsEmpty">아직 기록이 없습니다. '플랍 전 전략'에서 '맞혀 보기'를 눌러 시작해 보세요.</p>
+  <div class="layout" id="recordsBody" hidden>
+    <section class="panel"><h2>손해가 큰 상황</h2><p class="note" id="weakestNote"></p><ul class="rows" id="weakest"></ul></section>
+    <aside>
+      <section class="panel"><h2>틀렸던 문제 다시 풀기</h2><div id="retries"></div></section>
+      <section class="panel"><h2>날마다</h2><ul class="rows" id="days"></ul></section>
+      <p id="forget"></p>
+    </aside>
+  </div>
+  </div>
 </main>
 <script src="common.js"></script>
+<script src="records.js"></script>
 <script src="practice.js"></script>
 <script src="preflop.js"></script>
 <script src="app.js"></script>

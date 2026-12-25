@@ -1,12 +1,13 @@
 //! riverline 앱의 시제품. 실행하면 이 컴퓨터에서만 열리는 주소를 알려 준다.
 //!
-//! `cargo run --release -- [--port 8317] [--memory-gb 8] [--library 폴더] [--preflop 폴더]`
+//! `cargo run --release -- [--port 8317] [--memory-gb 8] [--data 폴더]`
 
 mod api;
 mod http;
 mod library;
 mod practice;
 mod preflop;
+mod records;
 mod workbench;
 
 use std::net::{Ipv4Addr, TcpListener};
@@ -21,18 +22,16 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 struct Options {
     port: u16,
     memory_gb: f64,
-    /// 푼 판을 저장할 폴더.
-    library: PathBuf,
-    /// 엔진이 낸 프리플랍 결과 파일이 있는 폴더.
-    preflop: PathBuf,
+    /// 앱의 파일을 두는 폴더. `library`에 푼 판, `preflop`에 엔진이 낸 프리플랍 결과, `records.jsonl`에 연습
+    /// 기록이 있다.
+    data: PathBuf,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let mut options = Options {
         port: 8317,
         memory_gb: 8.0,
-        library: data_folder().join("library"),
-        preflop: data_folder().join("preflop"),
+        data: data_folder(),
     };
     while let Some(name) = args.next() {
         let value = args.next()?;
@@ -41,8 +40,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
             "--memory-gb" => {
                 options.memory_gb = value.parse().ok().filter(|&gb: &f64| gb > 0.0)?;
             }
-            "--library" => options.library = value.into(),
-            "--preflop" => options.preflop = value.into(),
+            "--data" => options.data = value.into(),
             _ => return None,
         }
     }
@@ -64,21 +62,26 @@ fn data_folder() -> PathBuf {
 
 fn main() -> ExitCode {
     let Some(options) = options(std::env::args().skip(1)) else {
-        eprintln!(
-            "사용법: solve-app [--port 8317] [--memory-gb 8] [--library 폴더] [--preflop 폴더]"
-        );
+        eprintln!("사용법: solve-app [--port 8317] [--memory-gb 8] [--data 폴더]");
         return ExitCode::from(2);
     };
     let memory_limit = (options.memory_gb * (1u64 << 30) as f64) as u64;
-    let (tables, problems) = preflop::Tables::read(&options.preflop);
+    let (tables, problems) = preflop::Tables::read(&options.data.join("preflop"));
     for problem in problems {
         eprintln!("플랍 전 결과를 읽지 못해 쓰지 않습니다: {problem}");
     }
     let result = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).and_then(|listener| {
         println!("브라우저에서 http://{} 을 여세요", listener.local_addr()?);
-        println!("푼 판은 {}에 저장합니다", options.library.display());
-        let library = library::Library::new(options.library);
-        http::serve(listener, api::Api::new(memory_limit, library, tables))
+        println!(
+            "푼 판과 연습 기록은 {}에 저장합니다",
+            options.data.display()
+        );
+        let library = library::Library::new(options.data.join("library"));
+        let records = records::Records::new(options.data.join("records.jsonl"));
+        http::serve(
+            listener,
+            api::Api::new(memory_limit, library, tables, records),
+        )
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
