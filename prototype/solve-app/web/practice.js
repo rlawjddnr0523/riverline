@@ -140,7 +140,7 @@ function renderVerdict(at, decision, chosen) {
   const { turn, hero } = practice;
   const { actions, frequencies, evs, equity, share } = decision;
   const loss = lossOf(evs, chosen);
-  $("prompt").textContent = verdictOf(loss, at.pot + at.bets[0] + at.bets[1]);
+  $("prompt").textContent = verdictOf(evs, chosen, at.pot + at.bets[0] + at.bets[1]);
   const names = actions.map((action) => label(at, hero, action));
   const notes = [];
   if (loss !== null && loss <= SIMILAR_BB && frequencies[chosen] < 0.05) {

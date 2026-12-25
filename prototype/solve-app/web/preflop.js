@@ -202,12 +202,19 @@ function pick(items, weightOf) {
   return items[weights.findIndex((weight) => (left -= weight) < 0)] ?? items.at(-1);
 }
 
-/** 실제로 오는 만큼 자주 나오는 문제 하나. `only`를 주면 그 상황에서만 낸다. */
+/**
+ * 실제로 오는 만큼 자주 나오는 문제 하나. 어느 쪽을 골라도 비슷한 패는 내지 않는다. `only`를 주면 그 상황에서만
+ * 낸다.
+ */
 function drawQuestion({ decisions }, only) {
   const common = Object.keys(decisions).filter((path) => decisions[path].reach >= RARE_REACH);
-  const path = common.includes(only) ? only : pick(common, (path) => decisions[path].reach);
-  const { hands } = decisions[path];
-  return askAbout(path, pick(Object.keys(hands), (name) => hands[name][0]));
+  const questions = (common.includes(only) ? [only] : common).flatMap((path) => (
+    Object.entries(decisions[path].hands)
+      .filter(([, [, , evs]]) => matters(evs))
+      .map(([name, [reach]]) => ({ path, name, reach }))
+  ));
+  const { path, name } = pick(questions, ({ reach }) => reach);
+  return askAbout(path, name);
 }
 
 /** 무늬를 아무거나 골라 문제로 만든다. */
@@ -284,7 +291,7 @@ function renderQuiz() {
   missed.textContent = `틀렸던 문제만 (${left}개)`;
   missed.disabled = left === 0;
   $("quizTally").textContent = score.count > 0 ? scoreText(score)
-    : "실제로 오는 만큼 자주 문제를 냅니다. 무엇을 할지 고르면 얼마나 좋은 선택이었는지 알려 드립니다.";
+    : "실제로 오는 만큼 자주 문제를 냅니다. 어느 쪽을 골라도 비슷한 패는 뺐습니다. 무엇을 할지 고르면 얼마나 좋은 선택이었는지 알려 드립니다.";
   $("quizRegrets").hidden = score.mistakes.length === 0;
   $("quizMistakes").replaceChildren(...mistakeRows(score, showAnswer));
 
@@ -301,7 +308,7 @@ function renderQuiz() {
     return;
   }
   const loss = lossOf(evs, chosen);
-  $("quizPrompt").textContent = verdictOf(loss, bets[0] + bets[1]);
+  $("quizPrompt").textContent = verdictOf(evs, chosen, bets[0] + bets[1]);
   const notes = [EV_NOTE];
   if (loss !== null && loss <= SIMILAR_BB && frequencies[chosen] < 0.05) {
     notes.unshift("전략이 이 패로 거의 고르지 않는 행동이지만, 손익은 가장 좋은 행동과 거의 같습니다.");

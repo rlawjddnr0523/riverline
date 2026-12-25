@@ -18,7 +18,7 @@ async function loadRecords() {
   }
 }
 
-/** 결정 하나를 적는다. 채점하지 못한 결정은 적지 않는다. 파일에 적지 못해도 연습은 이어 간다. */
+/** 결정 하나를 적는다. 채점하지 않은 결정은 적지 않는다. 파일에 적지 못해도 연습은 이어 간다. */
 function remember(place, hand, action, loss) {
   if (loss === null) return;
   const record = { at: Math.floor(Date.now() / 1000), place, hand, action, loss: Number(loss.toFixed(4)) };

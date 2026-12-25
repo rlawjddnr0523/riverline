@@ -188,14 +188,17 @@ function choiceTable(names, frequencies, evs, evTitle, chosen) {
 
 // ───────── 채점 ─────────
 
-/** 가장 좋은 행동보다 평균 몇 bb를 덜 버는지. 손익을 모르면 `null`이다. */
-function lossOf(evs, index) {
-  if (!evs || evs.some((ev) => ev === null)) return null;
-  return Math.max(...evs) - evs[index];
-}
+const isKnown = (evs) => Boolean(evs) && evs.every((ev) => ev !== null);
+/** 무엇을 고르는지가 중요한 자리인지. 어느 쪽을 골라도 비슷하면 채점해도 실력을 알 수 없다. */
+const matters = (evs) => isKnown(evs) && Math.max(...evs) - Math.min(...evs) > SIMILAR_BB;
 
-function verdictOf(loss, pot) {
-  if (loss === null) return "이 결정은 손익을 알 수 없어 채점하지 않습니다.";
+/** 가장 좋은 행동보다 평균 몇 bb를 덜 버는지. 채점하지 않을 자리면 `null`이다. */
+const lossOf = (evs, index) => (matters(evs) ? Math.max(...evs) - evs[index] : null);
+
+function verdictOf(evs, index, pot) {
+  const loss = lossOf(evs, index);
+  if (!isKnown(evs)) return "이 결정은 손익을 알 수 없어 채점하지 않습니다.";
+  if (loss === null) return "어느 쪽을 골라도 손익이 비슷한 자리라 채점하지 않습니다.";
   if (loss <= SIMILAR_BB) return "좋은 선택입니다.";
   const size = loss <= LARGE_LOSS * pot ? "조금 아쉬운" : "손해가 큰";
   return `${size} 선택입니다. 가장 좋은 행동보다 평균 ${loss.toFixed(2)}bb를 덜 법니다.`;

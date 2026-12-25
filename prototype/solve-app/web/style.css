@@ -129,10 +129,18 @@ tr.chosen th, tr.chosen td { background: var(--out); }
 #fill { height: 100%; width: 0; background: var(--passive); }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .waiting { opacity: 0.5; }
+.terms { margin-top: 32px; color: var(--muted); }
+.terms summary { cursor: pointer; width: fit-content; }
+.terms summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.terms dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; margin: 12px 0 0; }
+.terms dt { color: var(--ink); font-weight: 600; }
+.terms dd { margin: 0; }
 @media (max-width: 900px) {
   .choices.row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .cell .name { font-size: 10px; left: 2px; top: 1px; }
+  .terms dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .terms dd { margin-bottom: 8px; }
   .deck { grid-template-columns: repeat(7, minmax(0, 1fr)); }
   main { padding: 16px 10px 40px; }
 }
