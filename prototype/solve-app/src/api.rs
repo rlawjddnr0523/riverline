@@ -121,14 +121,22 @@ enum Shown {
     /// 작업대가 맡은 판.
     Solved {
         request: SpotRequest,
-        /// 다 풀고도 저장하지 못했으면 그 까닭.
-        save_error: Arc<Mutex<Option<String>>>,
+        kept: Arc<Mutex<Kept>>,
     },
     /// 저장해 둔 판.
     Saved {
         title: Title,
         solution: Box<SavedSolution>,
     },
+}
+
+/// 목표까지 다 푼 판을 저장한 결과.
+#[derive(Default)]
+struct Kept {
+    /// 저장한 것과 같은 답. 작업대의 답은 볼 때마다 전체를 훑지만 이것은 볼 곳만 계산해 훨씬 빠르다.
+    solution: Option<SavedSolution>,
+    /// 파일로 저장하지 못했으면 그 까닭.
+    error: Option<String>,
 }
 
 impl Api {
@@ -187,26 +195,18 @@ impl Api {
     fn solve(&self, body: &[u8]) -> Result<Value, Refusal> {
         let request: SpotRequest = serde_json::from_slice(body)?;
         let spot = self.spot(&request)?;
-        let save_error = Arc::default();
-        let finished = self.saver(&request, &spot, &save_error);
+        let kept = Arc::default();
+        let finished = self.saver(&request, &spot, &kept);
         self.bench.start(spot, self.memory_limit, finished)?;
-        *lock(&self.shown) = Some(Shown::Solved {
-            request,
-            save_error,
-        });
+        *lock(&self.shown) = Some(Shown::Solved { request, kept });
         Ok(self.status())
     }
 
     /// 다 푼 판을 저장하는 일. 더 정밀하게 풀어 다시 끝나면 같은 파일을 고쳐 쓴다.
-    fn saver(
-        &self,
-        request: &SpotRequest,
-        spot: &SpotConfig,
-        save_error: &Arc<Mutex<Option<String>>>,
-    ) -> Finished {
+    fn saver(&self, request: &SpotRequest, spot: &SpotConfig, kept: &Arc<Mutex<Kept>>) -> Finished {
         let id = Library::new_id(&request.board);
         let library = Arc::clone(&self.library);
-        let save_error = Arc::clone(save_error);
+        let kept = Arc::clone(kept);
         let request = request.clone();
         let (pot, stack) = (spot.starting_pot, spot.effective_stack);
         Box::new(move |solution: &Solution| {
@@ -219,8 +219,12 @@ impl Api {
                 exploitability: solution.exploitability(),
                 saved_at: now.unwrap_or_default().as_secs(),
             };
-            let saved = library.save(&id, &title, &SavedSolution::new(solution));
-            *lock(&save_error) = saved.err().map(|error| error.to_string());
+            let solution = SavedSolution::new(solution);
+            let saved = library.save(&id, &title, &solution);
+            *lock(&kept) = Kept {
+                solution: Some(solution),
+                error: saved.err().map(|error| error.to_string()),
+            };
         })
     }
 
@@ -270,10 +274,7 @@ impl Api {
                     "seconds": 0.0,
                 },
             }),
-            Some(Shown::Solved {
-                request,
-                save_error,
-            }) => {
+            Some(Shown::Solved { request, kept }) => {
                 let (Some(status), Ok(spot)) = (self.bench.status(), self.bench.spot()) else {
                     return Value::Null;
                 };
@@ -282,7 +283,7 @@ impl Api {
                     "pot": spot.starting_pot,
                     "stack": spot.effective_stack,
                     "progress": status,
-                    "saveError": *lock(save_error),
+                    "saveError": lock(kept).error,
                 })
             }
         }
@@ -309,8 +310,18 @@ impl Api {
 
     /// 연 판에서 `path`의 전략과 그 답의 exploitability.
     fn details(&self, path: &str) -> Result<(NodeDetails, f64), Refusal> {
-        if let Some(Shown::Saved { title, solution }) = &mut *lock(&self.shown) {
-            return Ok((solution.node_at(path)?, title.exploitability));
+        let from = |solution: &mut SavedSolution| -> Result<_, Refusal> {
+            Ok((solution.node_at(path)?, solution.exploitability()))
+        };
+        match &mut *lock(&self.shown) {
+            Some(Shown::Saved { solution, .. }) => return from(solution),
+            // 더 정밀하게 푸는 중이거나 그러다 멈췄으면 작업대의 답이 더 새것이다.
+            Some(Shown::Solved { kept, .. }) if self.bench.is_finished() => {
+                if let Some(solution) = &mut lock(kept).solution {
+                    return from(solution);
+                }
+            }
+            _ => {}
         }
         Ok(self.bench.node(path)?)
     }
@@ -776,6 +787,7 @@ mod tests {
         assert_eq!(post(&api, "solve", &request).status, 200);
         assert_eq!(finish(&api)["saveError"], Value::Null);
         let solved = api.handle("GET", "node", "path=check/bet75", b"").body;
+        let live = api.bench.node("check/bet75").unwrap().0.strategy;
 
         let list = api.handle("GET", "library", "", b"").body;
         assert_eq!(list.as_array().unwrap().len(), 1);
@@ -789,9 +801,12 @@ mod tests {
         for key in ["player", "actions", "next", "exploitability"] {
             assert_eq!(saved[key], solved[key], "{key}");
         }
-        let [saved, solved] =
-            [&saved, &solved].map(|node| node["frequencies"][0].as_f64().unwrap());
-        assert!((saved - solved).abs() < 0.005, "{saved} {solved}");
+        // 저장본은 작업대의 답과 거의 같다.
+        for node in [&saved, &solved] {
+            let shown = node["frequencies"][0].as_f64().unwrap();
+            let live = f64::from(live.average_frequencies[0]);
+            assert!((shown - live).abs() < 0.005, "{shown} {live}");
+        }
         let card = api.handle("GET", "node", "path=check/check", b"").body;
         assert_eq!(card, json!({ "card": "river" }));
         let river = api.handle("GET", "node", "path=check/check/river:9s", b"");

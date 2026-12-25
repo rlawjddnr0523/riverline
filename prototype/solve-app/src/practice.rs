@@ -4,8 +4,8 @@
 //! 카드에서 고르게 정한다. 내가 고를 차례가 오거나 판이 끝나면 멈춘다.
 
 use gto_solver::{
-    Card, CardSet, Combo, HandCategory, NodeDetails, PathError, Player, SpotConfig, SpotError,
-    check_node_path, evaluate,
+    Action, Card, CardSet, Combo, HandCategory, NodeDetails, PathError, Player, SpotConfig,
+    SpotError, check_node_path, evaluate,
 };
 
 /// 시드에서 이어지는 난수(SplitMix64). 연습용 카드를 섞는 데만 쓴다.
@@ -104,22 +104,25 @@ pub fn advance<E: From<SpotError> + From<PathError>>(
 ) -> Result<Stop, E> {
     loop {
         let step = match check_node_path(spot, path)? {
-            Ok(()) => {
-                let details = strategy_at(path)?;
-                let strategy = &details.strategy;
-                let hand = hands[index(strategy.player)];
-                let frequencies: Vec<f64> = strategy
-                    .combos
-                    .iter()
-                    .find(|combo| combo.combo == hand)
-                    .map(|combo| combo.frequencies.iter().map(|&f| f64::from(f)).collect())
-                    .unwrap_or_default();
+            Ok(()) => match actions_at(spot, path)?[..] {
                 // 고를 것이 하나뿐이면 묻지 않는다.
-                if strategy.player == hero && strategy.actions.len() > 1 {
-                    return Ok(Stop::Decision(details));
+                [only] => only.to_string(),
+                _ => {
+                    let details = strategy_at(path)?;
+                    let strategy = &details.strategy;
+                    if strategy.player == hero {
+                        return Ok(Stop::Decision(details));
+                    }
+                    let hand = hands[index(strategy.player)];
+                    let frequencies: Vec<f64> = strategy
+                        .combos
+                        .iter()
+                        .find(|combo| combo.combo == hand)
+                        .map(|combo| combo.frequencies.iter().map(|&f| f64::from(f)).collect())
+                        .unwrap_or_default();
+                    strategy.actions[dice.pick(&frequencies).unwrap_or(0)].to_string()
                 }
-                strategy.actions[dice.pick(&frequencies).unwrap_or(0)].to_string()
-            }
+            },
             Err(PathError::AwaitingCard { street, .. }) => {
                 let card = draw(&board_at(spot, path), hands, dice);
                 format!("{street}:{card}")
@@ -129,10 +132,7 @@ pub fn advance<E: From<SpotError> + From<PathError>>(
             }
             Err(error) => return Err(error.into()),
         };
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(&step);
+        *path = join(path, &step);
     }
 }
 
@@ -141,6 +141,23 @@ fn index(player: Player) -> usize {
         Player::Oop => 0,
         Player::Ip => 1,
     }
+}
+
+fn join(path: &str, step: &str) -> String {
+    if path.is_empty() {
+        step.to_string()
+    } else {
+        format!("{path}/{step}")
+    }
+}
+
+/// 결정이 있는 `path`에서 고를 수 있는 행동. 전략은 찾지 않고 벳 트리만 본다.
+fn actions_at(spot: &SpotConfig, path: &str) -> Result<Vec<Action>, SpotError> {
+    // 없는 행동을 물으면 엔진이 할 수 있는 행동을 알려 준다.
+    Ok(match check_node_path(spot, &join(path, "?"))? {
+        Err(PathError::UnknownAction { available, .. }) => available,
+        _ => Vec::new(),
+    })
 }
 
 fn steps(path: &str) -> impl DoubleEndedIterator<Item = &str> {
@@ -363,7 +380,7 @@ mod tests {
                         let frequencies: Vec<f64> =
                             mine.frequencies.iter().map(|&f| f64::from(f)).collect();
                         let action = strategy.actions[dice.pick(&frequencies).unwrap()];
-                        path = format!("{path}/{action}").trim_start_matches('/').into();
+                        path = join(&path, &action.to_string());
                     }
                 }
             };

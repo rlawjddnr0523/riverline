@@ -202,6 +202,12 @@ impl Workbench {
         Some(status)
     }
 
+    /// 목표에 닿아 멈춰 있는지.
+    pub fn is_finished(&self) -> bool {
+        self.status()
+            .is_some_and(|status| status.state == State::Finished)
+    }
+
     /// 맡은 스팟의 설정.
     pub fn spot(&self) -> Result<SpotConfig, WorkError> {
         Ok(self.current()?.spot.clone())
