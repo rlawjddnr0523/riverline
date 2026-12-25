@@ -405,6 +405,8 @@ pub enum PreflopError {
         current_bet: f64,
     },
     InvalidOopFactor(f64),
+    /// 앉은 사람 수가 3~9명이 아니다.
+    InvalidPlayers(usize),
     InvalidTargetExploitability(f64),
     ZeroMaxIterations,
     /// 다듬는 정도가 0보다 큰 유한한 수가 아니다.
@@ -441,6 +443,9 @@ impl fmt::Display for PreflopError {
                 f,
                 "레이즈 크기는 그때까지의 벳인 {current_bet}bb보다 커야 합니다: {size}"
             ),
+            PreflopError::InvalidPlayers(value) => {
+                write!(f, "앉은 사람 수는 3~9명이어야 합니다: {value}")
+            }
             PreflopError::InvalidOopFactor(value) => {
                 write!(f, "OOP 보정값은 0보다 큰 유한한 수여야 합니다: {value}")
             }

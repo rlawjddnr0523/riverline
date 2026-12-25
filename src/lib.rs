@@ -70,8 +70,8 @@ pub use solution::{
 };
 pub use spot::{Player, SpotConfig, SpotError};
 pub use table_game::{
-    RivalOverlap, Seat, TableDecision, TableEnd, TableGame, TableSolution, TableSolveConfig,
-    TableValues, ThreeSeatModel,
+    RivalOverlap, Seat, TableDecision, TableEnd, TableGame, TableModel, TableSolution,
+    TableSolveConfig, TableValues,
 };
 pub use three_way::{ThreeWayEquities, ThreeWayMatchup};
 pub use tree::{Action, BetSize, BetTree};

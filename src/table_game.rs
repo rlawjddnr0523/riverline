@@ -1,23 +1,29 @@
-//! 두세 명이 앉은 테이블의 프리플랍 게임.
+//! 2~9명이 앉은 테이블의 프리플랍 게임.
 //!
-//! [`PreflopGame`](crate::PreflopGame)의 규칙을 세 명까지 넓힌 것이다. 허용하는 행동과 크기는 같은
-//! [`PreflopActions`]로 정한다. 레이즈와 콜은 어느 자리나 할 수 있고, 림프는 SB만 한다. 플랍 이후의
-//! 가치는 승률로 어림한다.
+//! [`PreflopGame`]의 규칙을 여러 명으로 넓힌 것이다. 허용하는 행동과 크기는 같은 [`PreflopActions`]로
+//! 정한다. 레이즈와 콜은 어느 자리나 할 수 있고, 림프는 SB만 한다. 플랍은 세 명까지 보므로, 이미 셋이 같은
+//! 칩을 냈으면 다음 사람은 폴드하거나 올인해야 한다. 플랍 이후의 가치는 승률로 어림한다.
 //!
 //! # 두 명일 때와 다른 점
 //!
 //! - 플랍 이후에 먼저 행동하는 자리가 다르다. 둘이 앉으면 SB가 버튼이라 마지막에 행동하지만, 셋부터는
-//!   SB가 맨 먼저 행동한다. 그래서 버튼이 폴드한 뒤의 SB와 BB는, 둘이 앉은 테이블과 플랍 이후의 유리한
-//!   쪽이 반대다. 플랍을 보지 않는 올인·폴드 게임에서만 둘이 같다.
+//!   SB가 맨 먼저 행동한다. 그래서 앞사람이 모두 폴드한 뒤의 SB와 BB는, 둘이 앉은 테이블과 플랍 이후의
+//!   유리한 쪽이 반대다. 플랍을 보지 않는 올인·폴드 게임에서만 둘이 같다.
 //! - 세 명부터는 한 명이 번 만큼 다른 한 명이 잃는 게임이 아니라서, 계산이 멈춘 곳이 하나뿐인 답이라는
 //!   보장이 없다. 답에 얼마나 가까운지는 한 자리만 전략을 바꿔 더 벌 수 있는 양으로 잰다.
-//! - 두 명만 남고 한 명이 폴드했으면, 승률은 폴드한 사람의 카드를 모르는 채로 구한 값을 쓴다. 폴드한
+//!
+//! # 어림하는 것
+//!
+//! - 폴드한 사람이 있으면, 남은 사람의 승률은 폴드한 사람의 카드를 모르는 채로 구한 값을 쓴다. 폴드한
 //!   사람이 무엇을 들었을지는 남은 사람들이 어떤 패를 들었을지에만 반영한다.
+//! - 넷부터는 자기와 상대 한 명씩의 카드 겹침만 따진다([`RivalOverlap::Ignored`]).
+//! - 올인한 판에는 세 명까지만 남는다. 이미 셋이 올인했으면 다음 사람은 폴드한다.
 
 use std::array;
 use std::collections::VecDeque;
 use std::fmt;
 use std::iter;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -37,19 +43,50 @@ const CLASSES: usize = HandClass::COUNT;
 const RIVAL_COMBOS: f64 = 1225.0;
 /// 자기와 상대 한 명의 콤보가 정해졌을 때 다른 상대가 들 수 있는 콤보의 수.
 const SECOND_RIVAL_COMBOS: f64 = 1128.0;
+/// 플랍을 보거나 올인한 판에 남을 수 있는 사람의 수.
+const MAX_PLAYERS_LEFT: usize = 3;
+/// 셋이 남은 곳의 값은 계산이 무겁다. 두 상대가 함께 여기까지 올 확률이 이보다 작으면 낸 칩을 모두 잃는
+/// 것으로 본다.
+const RARE: f64 = 1e-7;
 
-/// 테이블의 자리.
+/// 테이블의 자리. 프리플랍에서 행동하는 순서다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Seat {
+    Utg,
+    Utg1,
+    Utg2,
+    Lj,
+    Hj,
+    Co,
     Btn,
     Sb,
     Bb,
 }
 
-/// `btn`, `sb`, `bb`.
+impl Seat {
+    pub const ALL: [Seat; 9] = [
+        Seat::Utg,
+        Seat::Utg1,
+        Seat::Utg2,
+        Seat::Lj,
+        Seat::Hj,
+        Seat::Co,
+        Seat::Btn,
+        Seat::Sb,
+        Seat::Bb,
+    ];
+}
+
+/// `utg`, `utg1`, `utg2`, `lj`, `hj`, `co`, `btn`, `sb`, `bb`.
 impl fmt::Display for Seat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Seat::Utg => "utg",
+            Seat::Utg1 => "utg1",
+            Seat::Utg2 => "utg2",
+            Seat::Lj => "lj",
+            Seat::Hj => "hj",
+            Seat::Co => "co",
             Seat::Btn => "btn",
             Seat::Sb => "sb",
             Seat::Bb => "bb",
@@ -90,7 +127,7 @@ enum Next {
     End(usize),
 }
 
-/// 두세 명이 앉은 프리플랍 게임.
+/// 2~9명이 앉은 프리플랍 게임.
 pub struct TableGame {
     seats: &'static [Seat],
     /// 부모가 자식보다 앞에 온다. 0번이 첫 결정이다.
@@ -103,26 +140,27 @@ pub struct TableGame {
 /// 두 상대가 같은 카드를 드는, 있을 수 없는 경우를 어떻게 할지.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RivalOverlap {
-    /// 빼고 센다. 세 자리의 손익을 더하면 0이다.
+    /// 빼고 센다. 세 자리의 손익을 더하면 0이다. 셋이 앉은 게임에서만 쓸 수 있다.
     Excluded,
     /// 그대로 둔다. 자기와 상대 한 명씩의 겹침만 따진다. 자리가 많아도 쓸 수 있는 어림이고, 폴드한 사람의
     /// 카드는 남은 사람들의 패에 영향을 주지 않는다.
     Ignored,
 }
 
-/// 셋이 앉은 게임에서 어림하는 것들.
+/// 셋 이상이 앉은 게임에서 어림하는 것들.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct ThreeSeatModel {
+pub struct TableModel {
     /// 둘이 플랍을 볼 때, 먼저 행동하는 자리의 승률에 곱하는 수.
     pub oop_factor: f64,
     /// 셋이 플랍을 볼 때, 맨 나중에 행동하는 자리가 아니면 승률에 곱하는 수.
     pub three_way_factor: f64,
+    /// 셋이 앉은 게임에서만 고른다. 넷부터는 언제나 [`RivalOverlap::Ignored`]다.
     pub overlap: RivalOverlap,
 }
 
-impl Default for ThreeSeatModel {
-    fn default() -> ThreeSeatModel {
-        ThreeSeatModel {
+impl Default for TableModel {
+    fn default() -> TableModel {
+        TableModel {
             oop_factor: PreflopGame::DEFAULT_OOP_FACTOR,
             three_way_factor: PreflopGame::DEFAULT_OOP_FACTOR,
             overlap: RivalOverlap::Excluded,
@@ -148,8 +186,19 @@ struct ThreeWayShares {
     deals: Cube,
     /// 셋이 남았을 때의 몫에 `deals`를 곱한 것.
     all_in: Cube,
-    /// 자기 자리마다 하나씩이다.
-    flop: Vec<Cube>,
+    /// 자기, 앞자리 상대, 뒷자리 상대가 플랍에서 맨 나중에 행동할 때.
+    flop: [Cube; 3],
+    /// 상대끼리의 겹침까지 뺐는지. 그러면 폴드한 상대도 `deals`로 센다.
+    exact: bool,
+}
+
+/// 한 자리의 시점에서 본, 여기까지 올 확률.
+#[derive(Clone)]
+struct Path {
+    /// 자리마다, 그 자리의 클래스마다 여기까지 오는 행동만 할 확률.
+    reach: Vec<PerClass>,
+    /// 자리마다, 다른 사람의 클래스마다: 그 사람의 카드와 겹치지 않는 패로 여기까지 올 확률.
+    seen: Vec<PerClass>,
 }
 
 /// 풀이를 언제 멈출지.
@@ -211,14 +260,19 @@ impl TableGame {
         )
     }
 
-    /// 셋이 앉은 게임. 플랍 이후는 자리마다의 승률에 `model`의 수를 곱한 비율로 팟을 나눠 어림한다.
-    pub fn three(
+    /// 3~9명이 앉은 게임. 플랍 이후는 자리마다의 승률에 `model`의 수를 곱한 비율로 팟을 나눠 어림한다.
+    pub fn many(
+        players: usize,
         starting_stack: f64,
         actions: &PreflopActions,
-        model: &ThreeSeatModel,
+        model: &TableModel,
         equities: &ThreeWayEquities,
     ) -> Result<TableGame, PreflopError> {
-        let seats = &[Seat::Btn, Seat::Sb, Seat::Bb];
+        if !(3..=Seat::ALL.len()).contains(&players) {
+            return Err(PreflopError::InvalidPlayers(players));
+        }
+        static SEATS: [Seat; 9] = Seat::ALL;
+        let seats = &SEATS[SEATS.len() - players..];
         let three = Some((equities, model));
         TableGame::new(seats, starting_stack, actions, model.oop_factor, three)
     }
@@ -228,7 +282,7 @@ impl TableGame {
         starting_stack: f64,
         actions: &PreflopActions,
         oop_factor: f64,
-        three: Option<(&ThreeWayEquities, &ThreeSeatModel)>,
+        three: Option<(&ThreeWayEquities, &TableModel)>,
     ) -> Result<TableGame, PreflopError> {
         actions.check(starting_stack)?;
         for factor in iter::once(oop_factor).chain(three.map(|(_, model)| model.three_way_factor)) {
@@ -281,7 +335,10 @@ impl TableGame {
             return Next::End(self.ends.len() - 1);
         };
         let seat = self.seats[index];
-        let options = hand.stage.options(seat, stack, actions);
+        let options = hand.options(seat, stack, actions);
+        if options == [PreflopAction::Fold] {
+            return self.grow(hand.after(PreflopAction::Fold, stack), stack, actions);
+        }
         let decision = self.decisions.len();
         self.decisions.push(TableDecision {
             path: hand.path.clone(),
@@ -320,10 +377,21 @@ enum Stage {
     AllIn,
 }
 
-impl Stage {
-    fn options(self, seat: Seat, stack: f64, actions: &PreflopActions) -> Vec<PreflopAction> {
+impl Hand {
+    /// 다음 사람이 할 수 있는 행동.
+    fn options(&self, seat: Seat, stack: f64, actions: &PreflopActions) -> Vec<PreflopAction> {
         use PreflopAction::{AllIn, Call, Check, Fold, Limp, RaiseTo};
 
+        let highest = self.highest();
+        let matched = self.left().filter(|&index| self.put[index] == highest);
+        if matched.count() >= MAX_PLAYERS_LEFT {
+            let all_in = match self.stage {
+                Stage::Opened => actions.versus_open_raise.all_in,
+                Stage::ThreeBet => actions.versus_three_bet.all_in,
+                _ => false,
+            };
+            return iter::once(Fold).chain(all_in.then_some(AllIn)).collect();
+        }
         let raise = |size: Option<f64>| size.filter(|&size| size < stack).map(RaiseTo);
         let respond = |response: RaiseResponse, reraise: Option<PreflopAction>| {
             iter::once(Fold)
@@ -332,7 +400,7 @@ impl Stage {
                 .chain(response.all_in.then_some(AllIn))
                 .collect()
         };
-        match self {
+        match self.stage {
             Stage::Blinds => {
                 let limp = seat == Seat::Sb && actions.limp && BIG_BLIND < stack;
                 iter::once(Fold)
@@ -351,9 +419,11 @@ impl Stage {
             Stage::AllIn => vec![Fold, Call],
         }
     }
-}
 
-impl Hand {
+    fn highest(&self) -> f64 {
+        self.put.iter().copied().fold(0.0, f64::max)
+    }
+
     /// 블라인드만 낸 상태.
     fn deal(seats: &[Seat]) -> Hand {
         Hand {
@@ -361,9 +431,9 @@ impl Hand {
             put: seats
                 .iter()
                 .map(|seat| match seat {
-                    Seat::Btn => 0.0,
                     Seat::Sb => SMALL_BLIND,
                     Seat::Bb => BIG_BLIND,
+                    _ => 0.0,
                 })
                 .collect(),
             folded: vec![false; seats.len()],
@@ -391,7 +461,7 @@ impl Hand {
                 hand.put[index] = BIG_BLIND;
                 hand.stage = Stage::Limped;
             }
-            PreflopAction::Call => hand.put[index] = self.put.iter().copied().fold(0.0, f64::max),
+            PreflopAction::Call => hand.put[index] = self.highest(),
             PreflopAction::RaiseTo(size) => {
                 let stage = match self.stage {
                     Stage::Blinds => Stage::Opened,
@@ -420,10 +490,9 @@ impl Hand {
 /// 플랍부터 행동하는 순서. 작을수록 먼저다. 둘이 앉으면 SB가 버튼이다.
 fn flop_order(seats: &[Seat], seat: Seat) -> usize {
     match seat {
-        Seat::Sb if seats.len() == 2 => 2,
-        Seat::Sb => 0,
+        Seat::Sb if seats.len() > 2 => 0,
         Seat::Bb => 1,
-        Seat::Btn => 2,
+        _ => 2 + seat as usize,
     }
 }
 
@@ -431,7 +500,7 @@ impl Shares {
     fn new(
         seats: &[Seat],
         oop_factor: f64,
-        three: Option<(&ThreeWayEquities, &ThreeSeatModel)>,
+        three: Option<(&ThreeWayEquities, &TableModel)>,
     ) -> Shares {
         let matrix = |value: &dyn Fn(HandClass, HandClass) -> f64| -> Matrix {
             let row = |rival| {
@@ -457,13 +526,15 @@ impl Shares {
                 share(&|equity| equity / (equity + oop_factor * (1.0 - equity))),
             ],
             three: three.map(|(equities, model)| {
-                let deals = match model.overlap {
-                    RivalOverlap::Excluded => dealt_apart(),
-                    RivalOverlap::Ignored => cube(|own, first, second| {
+                let exact = seats.len() == 3 && model.overlap == RivalOverlap::Excluded;
+                let deals = if exact {
+                    dealt_apart()
+                } else {
+                    cube(|own, first, second| {
                         deals[first.index()][own.index()] * deals[second.index()][own.index()]
-                    }),
+                    })
                 };
-                ThreeWayShares::new(seats, model.three_way_factor, equities, deals)
+                ThreeWayShares::new(model.three_way_factor, equities, deals, exact)
             }),
             deals,
         }
@@ -518,12 +589,7 @@ fn dealt_apart() -> Cube {
 }
 
 impl ThreeWayShares {
-    fn new(
-        seats: &[Seat],
-        factor: f64,
-        equities: &ThreeWayEquities,
-        deals: Cube,
-    ) -> ThreeWayShares {
+    fn new(factor: f64, equities: &ThreeWayEquities, deals: Cube, exact: bool) -> ThreeWayShares {
         // 자리마다 승률에 곱하는 수로 팟을 나눈다.
         let table = |weights: [f64; 3]| -> Cube {
             cube(|own, first, second| {
@@ -542,20 +608,17 @@ impl ThreeWayShares {
                 share * f64::from(deals[own.index()][first.index()][second.index()])
             })
         };
-        let weight = |seat: Seat| match flop_order(seats, seat) {
-            2 => 1.0,
-            _ => factor,
-        };
         ThreeWayShares {
             all_in: table([1.0; 3]),
-            flop: (0..seats.len())
-                .map(|own| {
-                    let mut rivals = (0..seats.len()).filter(|&index| index != own);
-                    let mut next = || weight(seats[rivals.next().expect("상대가 둘이다")]);
-                    table([weight(seats[own]), next(), next()])
-                })
-                .collect(),
+            flop: array::from_fn(|last| {
+                table(array::from_fn(
+                    |index| {
+                        if index == last { 1.0 } else { factor }
+                    },
+                ))
+            }),
             deals,
+            exact,
         }
     }
 
@@ -655,7 +718,7 @@ impl TableGame {
 
     fn run(
         &self,
-        mut totals: Vec<Totals>,
+        totals: Vec<Totals>,
         config: &TableSolveConfig,
     ) -> Result<TableSolution, PreflopError> {
         let started = Instant::now();
@@ -666,18 +729,23 @@ impl TableGame {
         if config.max_iterations == 0 {
             return Err(PreflopError::ZeroMaxIterations);
         }
-        let start = vec![[1.0; CLASSES]; self.seats.len()];
+        let mut totals: Vec<Mutex<Totals>> = totals.into_iter().map(Mutex::new).collect();
+        let start = self.start();
         let mut iterations = 0;
         loop {
             iterations += 1;
             let discount = Discount::at(iterations);
             for hero in 0..self.seats.len() {
-                self.update(Next::Decision(0), hero, discount, &mut totals, &start);
+                self.update(Next::Decision(0), hero, discount, &totals, &start);
             }
             let is_last = iterations == config.max_iterations;
             if is_last || iterations % CHECK_INTERVAL == 0 {
+                let frequencies = totals.iter_mut().map(|totals| {
+                    let totals = totals.get_mut().expect("풀다가 패닉하지 않는다");
+                    proportions(&totals.strategy)
+                });
                 let strategy = PreflopStrategy {
-                    frequencies: totals.iter().map(|t| proportions(&t.strategy)).collect(),
+                    frequencies: frequencies.collect(),
                 };
                 let values = self.measure(&strategy);
                 if is_last || values.deviation_gains.iter().all(|&gain| gain <= target) {
@@ -697,87 +765,142 @@ impl TableGame {
         (0..self.seats.len()).filter(move |&index| index != hero)
     }
 
-    /// `hero`의 클래스마다, 나머지 자리가 모두 `reach`대로 여기까지 올 확률.
-    fn arrive(&self, hero: Index, reach: &[PerClass]) -> PerClass {
-        let mut rivals = self.rivals(hero).map(|index| &reach[index]);
-        let first = rivals.next().expect("상대가 있다");
-        match (&self.shares.three, rivals.next()) {
-            (Some(three), Some(second)) => three.versus_one(first, second, |_, _| 1.0),
-            _ => weigh(&self.shares.deals, first),
+    /// 아무도 행동하지 않았을 때.
+    fn start(&self) -> Path {
+        let reach = [1.0; CLASSES];
+        Path {
+            reach: vec![reach; self.seats.len()],
+            seen: vec![weigh(&self.shares.deals, &reach); self.seats.len()],
         }
     }
 
-    /// `hero`가 폴드하지 않은 채 끝난 곳의 값. 상대들의 도달 확률로 가중한 손익이다.
-    fn settle(&self, end: &TableEnd, hero: Index, reach: &[PerClass]) -> PerClass {
+    /// `seat`가 클래스마다 `frequencies`의 빈도로 고르는 행동을 한 다음. `seat` 자신의 시점에서만 볼 것이면
+    /// 상대에게 보이는 확률은 고치지 않는다.
+    fn take(&self, path: &Path, seat: Index, frequencies: &PerClass, own: bool) -> Path {
+        let mut path = path.clone();
+        path.reach[seat] = product(&path.reach[seat], frequencies);
+        if !own {
+            path.seen[seat] = weigh(&self.shares.deals, &path.reach[seat]);
+        }
+        path
+    }
+
+    /// 상대끼리의 겹침까지 빼는 표. 어림할 때는 `None`이다.
+    fn exact(&self) -> Option<&ThreeWayShares> {
+        self.shares.three.as_ref().filter(|three| three.exact)
+    }
+
+    /// `hero`의 클래스마다, 나머지 자리가 모두 `path`대로 여기까지 올 확률.
+    fn arrive(&self, hero: Index, path: &Path) -> PerClass {
+        if let Some(three) = self.exact() {
+            let mut rivals = self.rivals(hero).map(|index| &path.reach[index]);
+            let mut next = || rivals.next().expect("상대가 둘이다");
+            return three.versus_one(next(), next(), |_, _| 1.0);
+        }
+        self.all_come(self.rivals(hero), path)
+    }
+
+    /// `seats`가 모두 여기까지 올 확률. 서로의 겹침은 보지 않는다.
+    fn all_come(&self, mut seats: impl Iterator<Item = Index>, path: &Path) -> PerClass {
+        let Some(first) = seats.next() else {
+            return [1.0; CLASSES];
+        };
+        seats.fold(path.seen[first], |come, seat| {
+            product(&come, &path.seen[seat])
+        })
+    }
+
+    /// 끝난 곳의 값. 상대들의 도달 확률로 가중한 손익이다.
+    fn settle(&self, end: &TableEnd, hero: Index, path: &Path) -> PerClass {
         let pot: f64 = end.put.iter().sum();
         let put = end.put[hero];
-        let stays = |index: &Index| end.left.contains(&self.seats[*index]);
-        let playing: Vec<Index> = self.rivals(hero).filter(stays).collect();
-        let shares = &self.shares;
+        let lose = || self.arrive(hero, path).map(|chance| -put * chance);
+        // 셋이 올인한 뒤라 폴드하는 수밖에 없었던 자리다.
+        if !end.left.contains(&self.seats[hero]) {
+            return lose();
+        }
+        let order = |index: Index| flop_order(self.seats, self.seats[index]);
+        let (playing, folded): (Vec<Index>, Vec<Index>) = self
+            .rivals(hero)
+            .partition(|&index| end.left.contains(&self.seats[index]));
         let versus = |rival: Index| {
-            let order = |index: Index| flop_order(self.seats, self.seats[index]);
             let shares = if end.all_in {
-                &shares.all_in
+                &self.shares.all_in
             } else {
-                &shares.flop[usize::from(order(hero) > order(rival))]
+                &self.shares.flop[usize::from(order(hero) > order(rival))]
             };
             move |own: usize, class: usize| pot * shares[class][own] - put
         };
-        match (&shares.three, &playing[..]) {
-            (_, []) => self.arrive(hero, reach).map(|chance| (pot - put) * chance),
-            (None, &[rival, ..]) => {
+        match playing[..] {
+            [] => self.arrive(hero, path).map(|chance| (pot - put) * chance),
+            [rival] => {
                 let value = versus(rival);
+                if let Some(three) = self.exact() {
+                    let folded = &path.reach[folded[0]];
+                    return three.versus_one(folded, &path.reach[rival], value);
+                }
                 let mut out = [0.0; CLASSES];
-                for (class, &chance) in reach[rival].iter().enumerate() {
-                    for (own, out) in out.iter_mut().enumerate() {
-                        *out += chance * shares.deals[class][own] * value(own, class);
+                let deals = &self.shares.deals;
+                for ((class, &chance), deals) in path.reach[rival].iter().enumerate().zip(deals) {
+                    if chance > 0.0 {
+                        for (own, out) in out.iter_mut().enumerate() {
+                            *out += chance * deals[own] * value(own, class);
+                        }
                     }
                 }
-                out
+                product(&out, &self.all_come(folded.into_iter(), path))
             }
-            (Some(three), &[rival]) => {
-                let folded = self.rivals(hero).find(|&index| index != rival);
-                let folded = folded.expect("상대가 둘이다");
-                three.versus_one(&reach[folded], &reach[rival], versus(rival))
-            }
-            (Some(three), &[first, second, ..]) => {
+            [first, second] => {
+                let three = self.shares.three.as_ref().expect("셋이 앉았다");
+                let come = |rival: Index| -> f64 {
+                    let chance = |class: HandClass| dealt(class) * path.reach[rival][class.index()];
+                    HandClass::all().map(chance).sum()
+                };
+                if come(first) * come(second) < RARE {
+                    return lose();
+                }
+                let last = |index: Index| {
+                    end.left
+                        .iter()
+                        .all(|&seat| flop_order(self.seats, seat) <= order(index))
+                };
                 let shares = if end.all_in {
                     &three.all_in
+                } else if last(hero) {
+                    &three.flop[0]
                 } else {
-                    &three.flop[hero]
+                    &three.flop[if last(first) { 1 } else { 2 }]
                 };
-                three.versus_two(shares, [&reach[first], &reach[second]], pot, put)
+                let rivals = [&path.reach[first], &path.reach[second]];
+                let out = three.versus_two(shares, rivals, pot, put);
+                product(&out, &self.all_come(folded.into_iter(), path))
             }
+            _ => unreachable!("셋까지만 남는다"),
         }
     }
 
     /// 결정 하나에서 행동마다 이어지는 곳의 값. 자기가 폴드하면 뒤는 보지 않아도 된다.
-    fn follow<T>(
+    fn follow<T: Send>(
         &self,
         decision: usize,
         strategy: &[PerClass],
         hero: Index,
-        reach: &[PerClass],
-        mut fold: impl FnMut(PerClass) -> T,
-        mut visit: impl FnMut(Next, &[PerClass]) -> T,
+        path: &Path,
+        fold: impl Fn(PerClass) -> T + Sync,
+        visit: impl Fn(Next, &Path) -> T + Sync,
     ) -> Vec<T> {
         let TableDecision {
             seat, actions, put, ..
         } = &self.decisions[decision];
         let seat = self.index(*seat);
-        actions
-            .iter()
-            .zip(&self.next[decision])
-            .zip(strategy)
-            .map(|((&action, &next), frequencies)| {
-                if seat == hero && action == PreflopAction::Fold {
-                    return fold(self.arrive(hero, reach).map(|chance| -put[hero] * chance));
-                }
-                let mut reach = reach.to_vec();
-                reach[seat] = product(&reach[seat], frequencies);
-                visit(next, &reach)
-            })
-            .collect()
+        let step = |action: usize| {
+            if seat == hero && actions[action] == PreflopAction::Fold {
+                return fold(self.arrive(hero, path).map(|chance| -put[hero] * chance));
+            }
+            let path = self.take(path, seat, &strategy[action], seat == hero);
+            visit(self.next[decision][action], &path)
+        };
+        (0..actions.len()).into_par_iter().map(step).collect()
     }
 
     /// 풀이와 상관없이, 주어진 전략을 평가한다. 결정과 행동의 수는 [`TableGame::decisions`]와 같아야 한다.
@@ -801,21 +924,22 @@ impl TableGame {
         node: Next,
         hero: Index,
         discount: Discount,
-        totals: &mut [Totals],
-        reach: &[PerClass],
+        totals: &[Mutex<Totals>],
+        path: &Path,
     ) -> PerClass {
         let index = match node {
             Next::Decision(index) => index,
-            Next::End(end) => return self.settle(&self.ends[end], hero, reach),
+            Next::End(end) => return self.settle(&self.ends[end], hero, path),
         };
-        let strategy = proportions(&totals[index].regrets);
+        let lock = || totals[index].lock().expect("풀다가 패닉하지 않는다");
+        let strategy = proportions(&lock().regrets);
         let action_values = self.follow(
             index,
             &strategy,
             hero,
-            reach,
+            path,
             |values| values,
-            |next, reach| self.update(next, hero, discount, totals, reach),
+            |next, path| self.update(next, hero, discount, totals, path),
         );
         let mut node_values = [0.0; CLASSES];
         if self.index(self.decisions[index].seat) != hero {
@@ -827,24 +951,24 @@ impl TableGame {
         for (values, frequencies) in action_values.iter().zip(&strategy) {
             add(&mut node_values, &product(values, frequencies));
         }
-        let totals = &mut totals[index];
+        let mut totals = lock();
         for (action, values) in action_values.iter().enumerate() {
             for class in 0..CLASSES {
                 let regret = &mut totals.regrets[action][class];
                 let factor = discount.regret_factor(*regret);
                 *regret = *regret * factor + values[class] - node_values[class];
                 let sum = &mut totals.strategy[action][class];
-                *sum = *sum * discount.strategy + reach[hero][class] * strategy[action][class];
+                *sum = *sum * discount.strategy + path.reach[hero][class] * strategy[action][class];
             }
         }
         node_values
     }
 
     fn measure(&self, strategy: &PreflopStrategy) -> TableValues {
-        let start = vec![[1.0; CLASSES]; self.seats.len()];
-        let mut decisions = vec![None; self.decisions.len()];
+        let start = self.start();
+        let decisions: Vec<_> = self.decisions.iter().map(|_| Mutex::new(None)).collect();
         let worths: Vec<Worth> = (0..self.seats.len())
-            .map(|hero| self.judge(Next::Decision(0), hero, strategy, &mut decisions, &start))
+            .map(|hero| self.judge(Next::Decision(0), hero, strategy, &decisions, &start))
             .collect();
         let mean = |values: &PerClass| -> f64 {
             HandClass::all()
@@ -861,6 +985,7 @@ impl TableGame {
                 .collect(),
             decisions: decisions
                 .into_iter()
+                .map(|values| values.into_inner().expect("재다가 패닉하지 않는다"))
                 .map(|values| values.expect("모든 결정에는 주인이 있다"))
                 .collect(),
             end_reaches,
@@ -873,8 +998,8 @@ impl TableGame {
         node: Next,
         hero: Index,
         strategy: &PreflopStrategy,
-        report: &mut [Option<DecisionValues>],
-        reach: &[PerClass],
+        report: &[Mutex<Option<DecisionValues>>],
+        path: &Path,
     ) -> Worth {
         let settled = |values| Worth {
             average: values,
@@ -882,11 +1007,11 @@ impl TableGame {
         };
         let index = match node {
             Next::Decision(index) => index,
-            Next::End(end) => return settled(self.settle(&self.ends[end], hero, reach)),
+            Next::End(end) => return settled(self.settle(&self.ends[end], hero, path)),
         };
         let frequencies = &strategy.frequencies[index];
-        let worths = self.follow(index, frequencies, hero, reach, settled, |next, reach| {
-            self.judge(next, hero, strategy, report, reach)
+        let worths = self.follow(index, frequencies, hero, path, settled, |next, path| {
+            self.judge(next, hero, strategy, report, path)
         });
         let mut worth = settled([0.0; CLASSES]);
         if self.index(self.decisions[index].seat) != hero {
@@ -903,13 +1028,13 @@ impl TableGame {
                 *best = best.max(*value);
             }
         }
-        let arrive = self.arrive(hero, reach);
+        let arrive = self.arrive(hero, path);
         let class_reach: PerClass = array::from_fn(|class| {
             let hand_class = HandClass::from_index(class).expect("169 미만이다");
-            dealt(hand_class) * reach[hero][class] * arrive[class]
+            dealt(hand_class) * path.reach[hero][class] * arrive[class]
         });
         let total = sum(&class_reach);
-        report[index] = Some(DecisionValues {
+        let values = DecisionValues {
             reach: total,
             class_reach,
             average_frequencies: frequencies
@@ -927,22 +1052,17 @@ impl TableGame {
                     })
                 })
                 .collect(),
-        });
+        };
+        *report[index].lock().expect("재다가 패닉하지 않는다") = Some(values);
         worth
     }
 
     /// 핸드가 어디서 끝나는지 센다. 남은 자리 가운데 맨 앞의 시점에서 본 확률이다.
-    fn count_ends(
-        &self,
-        node: Next,
-        strategy: &PreflopStrategy,
-        reach: &[PerClass],
-        out: &mut [f64],
-    ) {
+    fn count_ends(&self, node: Next, strategy: &PreflopStrategy, path: &Path, out: &mut [f64]) {
         match node {
             Next::End(end) => {
                 let hero = self.index(self.ends[end].left[0]);
-                let arrive = product(&self.arrive(hero, reach), &reach[hero]);
+                let arrive = product(&self.arrive(hero, path), &path.reach[hero]);
                 out[end] = HandClass::all()
                     .map(|class| dealt(class) * arrive[class.index()])
                     .sum();
@@ -952,9 +1072,8 @@ impl TableGame {
                 for (&next, frequencies) in
                     self.next[index].iter().zip(&strategy.frequencies[index])
                 {
-                    let mut reach = reach.to_vec();
-                    reach[seat] = product(&reach[seat], frequencies);
-                    self.count_ends(next, strategy, &reach, out);
+                    let path = self.take(path, seat, frequencies, false);
+                    self.count_ends(next, strategy, &path, out);
                 }
             }
         }

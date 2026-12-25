@@ -1,9 +1,9 @@
-//! 두세 명이 앉은 프리플랍 게임. 둘이 앉으면 2인 엔진과 같은 답이 나오는지로 확인한다.
+//! 여러 명이 앉은 프리플랍 게임. 둘이 앉으면 2인 엔진과 같은 답이 나오는지로 확인한다.
 
 use gto_solver::{
-    FlopValueTable, FlopValues, HandClass, PreflopAction, PreflopActions, PreflopGame,
-    PreflopSolveConfig, PreflopStrategy, RivalOverlap, Seat, TableDecision, TableGame,
-    TableSolution, TableSolveConfig, ThreeSeatModel, ThreeWayEquities, all_in_matchup,
+    FlopValueTable, FlopValues, HandClass, PreflopAction, PreflopActions, PreflopError,
+    PreflopGame, PreflopSolveConfig, PreflopStrategy, RivalOverlap, Seat, TableDecision, TableGame,
+    TableModel, TableSolution, TableSolveConfig, ThreeWayEquities, all_in_matchup,
 };
 
 const FACTOR: f64 = PreflopGame::DEFAULT_OOP_FACTOR;
@@ -18,11 +18,11 @@ fn even_equities() -> ThreeWayEquities {
 }
 
 fn three_seats(stack: f64, actions: &PreflopActions, overlap: RivalOverlap) -> TableGame {
-    let model = ThreeSeatModel {
+    let model = TableModel {
         overlap,
-        ..ThreeSeatModel::default()
+        ..TableModel::default()
     };
-    TableGame::three(stack, actions, &model, &even_equities()).unwrap()
+    TableGame::many(3, stack, actions, &model, &even_equities()).unwrap()
 }
 
 fn iterations(count: u32) -> TableSolveConfig {
@@ -168,6 +168,61 @@ fn the_three_seat_tree_follows_the_rules() {
             "allin/call"
         ]
     );
+}
+
+/// 플랍은 세 명까지 본다. 이미 셋이 같은 칩을 냈으면 다음 사람은 폴드하거나 올인한다.
+#[test]
+fn three_players_at_most_stay_in_the_hand() {
+    let actions = PreflopActions::default();
+    let model = TableModel::default();
+    let game = TableGame::many(9, 15.0, &actions, &model, &even_equities()).unwrap();
+    assert_eq!(game.seats(), Seat::ALL);
+    assert!(game.ends().iter().all(|end| end.left.len() <= 3));
+    let next = &game.decisions()[decision(&game, "raise2bb/fold/call/call")];
+    assert_eq!(next.seat, Seat::Hj);
+    assert_eq!(next.actions, [PreflopAction::Fold, PreflopAction::AllIn]);
+    // 셋이 올인했으면 나머지는 폴드하는 수밖에 없어 결정이 없다.
+    let end = |path: &str| game.ends().iter().position(|end| end.path == path);
+    assert!(end("allin/call/call/fold/fold/fold/fold/fold/fold").is_some());
+    assert!(matches!(
+        TableGame::many(10, 15.0, &actions, &model, &even_equities()),
+        Err(PreflopError::InvalidPlayers(10))
+    ));
+}
+
+/// 앞사람이 언제나 폴드하면 작은 테이블과 같다.
+#[test]
+fn a_table_whose_first_seat_folds_is_the_smaller_table() {
+    let actions = PreflopActions::default();
+    let small = three_seats(15.0, &actions, RivalOverlap::Ignored);
+    let solution = small.solve(&iterations(20)).unwrap();
+    let model = TableModel::default();
+    let large = TableGame::many(4, 15.0, &actions, &model, &even_equities()).unwrap();
+    let frequencies = large.decisions().iter().map(|at| {
+        let width = at.actions.len();
+        let after = at
+            .path
+            .strip_prefix("fold")
+            .map(|path| path.trim_start_matches('/'));
+        match after {
+            Some(path) => solution.strategy.frequencies[decision(&small, path)].clone(),
+            // 첫 자리의 첫 행동은 폴드다. 첫 자리가 들어온 뒤는 오지 않는 곳이라 무엇이든 된다.
+            None => (0..width)
+                .map(|action| [f64::from(u8::from(action == 0)); HandClass::COUNT])
+                .collect(),
+        }
+    });
+    let strategy = PreflopStrategy {
+        frequencies: frequencies.collect(),
+    };
+    let values = large.evaluate(&strategy).unwrap();
+    assert_eq!(values.average_evs[0], 0.0);
+    for (large, small) in values.average_evs[1..]
+        .iter()
+        .zip(&solution.values.average_evs)
+    {
+        assert!((large - small).abs() < 1e-9, "{large} {small}");
+    }
 }
 
 /// 셋이 앉은 게임을 풀어, 버튼이 폴드한 뒤의 SB와 BB의 전략만 두 명짜리 게임의 모양으로 꺼낸다. 버튼이 폴드한
