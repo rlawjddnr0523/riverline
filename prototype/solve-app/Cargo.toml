@@ -1,0 +1,25 @@
+[package]
+name = "solve-app"
+version = "0.1.0"
+edition = "2024"
+description = "직접 풀기 화면의 시제품: 브라우저에서 스팟을 넣고, 푸는 동안에도 전략을 본다"
+publish = false
+
+[dependencies]
+gto-solver = { path = "../.." }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+
+# Windows 기본 할당자로는 풀이가 몇 배 느려진다.
+[target.'cfg(windows)'.dependencies]
+mimalloc = "0.1.52"
+
+# 엔진의 워크스페이스가 아니라 따로 빌드한다.
+[workspace]
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[profile.test]
+opt-level = 3

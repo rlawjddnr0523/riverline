@@ -1,0 +1,80 @@
+//! 직접 풀기 화면의 시제품. 실행하면 이 컴퓨터에서만 열리는 주소를 알려 준다.
+//!
+//! `cargo run --release -- [--port 8317] [--memory-gb 8] [--library 폴더]`
+
+mod api;
+mod http;
+mod library;
+mod workbench;
+
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// Windows 기본 할당자로는 풀이가 몇 배 느려진다.
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+struct Options {
+    port: u16,
+    memory_gb: f64,
+    /// 푼 판을 저장할 폴더.
+    library: PathBuf,
+}
+
+fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
+    let mut options = Options {
+        port: 8317,
+        memory_gb: 8.0,
+        library: default_library(),
+    };
+    while let Some(name) = args.next() {
+        let value = args.next()?;
+        match name.as_str() {
+            "--port" => options.port = value.parse().ok()?,
+            "--memory-gb" => {
+                options.memory_gb = value.parse().ok().filter(|&gb: &f64| gb > 0.0)?;
+            }
+            "--library" => options.library = value.into(),
+            _ => return None,
+        }
+    }
+    Some(options)
+}
+
+/// 운영체제가 앱의 파일을 두라고 정한 곳. 알 수 없으면 지금 폴더 아래다.
+fn default_library() -> PathBuf {
+    let (variable, inside) = if cfg!(windows) {
+        ("APPDATA", "")
+    } else if cfg!(target_os = "macos") {
+        ("HOME", "Library/Application Support")
+    } else {
+        ("HOME", ".local/share")
+    };
+    let base = std::env::var_os(variable).map(PathBuf::from);
+    base.unwrap_or_default()
+        .join(inside)
+        .join("riverline/library")
+}
+
+fn main() -> ExitCode {
+    let Some(options) = options(std::env::args().skip(1)) else {
+        eprintln!("사용법: solve-app [--port 8317] [--memory-gb 8] [--library 폴더]");
+        return ExitCode::from(2);
+    };
+    let memory_limit = (options.memory_gb * (1u64 << 30) as f64) as u64;
+    let result = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).and_then(|listener| {
+        println!("브라우저에서 http://{} 을 여세요", listener.local_addr()?);
+        println!("푼 판은 {}에 저장합니다", options.library.display());
+        let library = library::Library::new(options.library);
+        http::serve(listener, api::Api::new(memory_limit, library))
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{}번 포트를 열지 못했습니다: {error}", options.port);
+            ExitCode::FAILURE
+        }
+    }
+}

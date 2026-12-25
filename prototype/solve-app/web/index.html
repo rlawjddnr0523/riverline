@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>직접 풀기 시제품</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header><h1>직접 풀기</h1><span class="about">풀고 싶은 판을 고르면 두 사람의 가장 좋은 전략을 계산합니다.</span></header>
+
+  <form id="setup">
+    <fieldset>
+      <legend>1. 플랍 전에 무슨 일이 있었나요?</legend>
+      <label class="field">두 사람이 가진 칩
+        <select id="stack">
+          <option value="10">10bb</option>
+          <option value="15">15bb</option>
+          <option value="25" selected>25bb</option>
+          <option value="40">40bb</option>
+        </select>
+      </label>
+      <div class="choices" id="entries">
+        <label><input type="radio" name="entry" value="raiseCall" checked> <b>SB가 올리고 BB가 콜</b><small>SB가 2bb로 올렸고 BB가 따라왔습니다. <em></em></small></label>
+        <label><input type="radio" name="entry" value="limpCheck"> <b>SB가 콜만 하고 BB가 체크</b><small>아무도 올리지 않았습니다. <em></em></small></label>
+        <label><input type="radio" name="entry" value="limpRaiseCall"> <b>SB가 콜, BB가 올리고 SB가 콜</b><small>BB가 3bb로 올렸습니다. <em></em></small></label>
+        <label><input type="radio" name="entry" value="threeBetCall"> <b>SB가 올리고, BB가 다시 올리고, SB가 콜</b><small>BB가 6bb까지 올렸습니다(3벳). <em></em></small></label>
+        <label><input type="radio" name="entry" value="custom"> <b>레인지를 직접 적기</b><small>레인지는 들고 있을 수 있는 패의 목록입니다</small></label>
+      </div>
+      <div id="custom" hidden>
+        <label class="field wide">먼저 행동하는 쪽의 패 <input id="oop" value="22+,A2s+,K9s+,Q9s+,J9s+,T9s,98s,ATo+,KTo+,QJo" spellcheck="false" autocomplete="off"></label>
+        <label class="field wide">나중에 행동하는 쪽의 패 <input id="ip" value="22+,A2s+,K5s+,Q8s+,J8s+,T8s+,97s+,87s,A7o+,K9o+,QTo+,JTo" spellcheck="false" autocomplete="off"></label>
+        <label class="field">팟(bb) <input id="pot" type="number" min="0.1" step="0.1" value="5"></label>
+        <label class="field">남은 칩(bb) <input id="left" type="number" min="0.1" step="0.1" value="23"></label>
+        <label class="field">플랍 전에 마지막으로 올린 쪽
+          <select id="aggressor"><option value="">없음</option><option value="oop">먼저 행동하는 쪽</option><option value="ip" selected>나중에 행동하는 쪽</option></select>
+        </label>
+        <p class="note">22+는 모든 페어, A2s+는 A와 다른 카드의 무늬가 같은 패, ATo+는 A와 10 이상의 무늬가 다른 패입니다. 가끔만 드는 패는 A5s:0.5처럼 적습니다.</p>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>2. 바닥에 깔린 카드 세 장</legend>
+      <div class="picked"><div class="board" id="picked"></div><button type="button" id="shuffle">아무거나 고르기</button></div>
+      <div class="deck small" id="picker"></div>
+    </fieldset>
+    <fieldset>
+      <legend>3. 어떻게 풀까요?</legend>
+      <div class="choices row">
+        <label><input type="radio" name="sizes" value="one" checked> <b>간단히</b><small>거는 크기 한 가지, 빠름</small></label>
+        <label><input type="radio" name="sizes" value="two"> <b>자세히</b><small>거는 크기 두 가지, 몇 배 느림</small></label>
+        <label><input type="checkbox" id="quiet"> <b>조용히</b><small>코어를 적게 써서 느리지만 팬이 덜 돕니다</small></label>
+      </div>
+      <p class="run"><button type="submit" class="primary" id="solve">풀기</button> <span id="estimate"></span></p>
+      <p class="error" id="problem" role="alert" hidden></p>
+    </fieldset>
+  </form>
+
+  <section class="panel" id="library" hidden>
+    <h2>저장해 둔 판</h2>
+    <ul id="saved"></ul>
+  </section>
+
+  <section class="panel progress" id="progress" hidden>
+    <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="track"><div id="fill"></div></div>
+    <p id="state" aria-live="polite"></p>
+    <p class="buttons">
+      <button type="button" id="stop">멈추기</button>
+      <button type="button" id="resume">이어서 풀기</button>
+      <button type="button" id="finer">더 정밀하게</button>
+      <button type="button" id="again">다른 판 고르기</button>
+    </p>
+  </section>
+
+  <section id="result" hidden>
+    <p class="about" id="about"></p>
+    <div class="board" id="board"></div>
+    <nav class="path" id="path" aria-label="지금까지의 행동"></nav>
+    <div class="layout">
+      <section>
+        <p class="question" id="question"></p>
+        <div id="main"></div>
+      </section>
+      <aside id="side">
+        <section class="panel"><h2>전체 비율</h2><div id="actions"></div></section>
+        <section class="panel"><h2 id="handTitle"></h2><div id="hand"></div></section>
+      </aside>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
