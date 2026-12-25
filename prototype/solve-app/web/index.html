@@ -3,23 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>직접 풀기 시제품</title>
+<title>riverline 시제품</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
-  <header><h1>직접 풀기</h1><span class="about">풀고 싶은 판을 고르면 두 사람의 가장 좋은 전략을 계산합니다.</span></header>
+  <header>
+    <h1>riverline</h1>
+    <nav class="tabs" aria-label="화면"><a href="#preflop" id="preflopTab">플랍 전 전략</a><a href="#flop" id="flopTab">직접 풀기</a></nav>
+  </header>
 
+  <div id="preflopPage" hidden>
+  <p class="about">두 사람이 카드를 두 장씩 받은 뒤, 바닥에 카드가 깔리기 전까지의 전략입니다. 1bb는 빅 블라인드 한 개만큼의 칩입니다.</p>
+  <div class="bar">
+    <div class="stacks" id="stacks" role="group" aria-label="두 사람이 가진 칩"></div>
+    <button type="button" id="quiz" hidden>맞혀 보기</button>
+  </div>
+  <p class="note" id="chartNote" aria-live="polite"></p>
+
+  <section id="chart" hidden>
+    <nav class="path" id="chartPath" aria-label="지금까지의 행동"></nav>
+    <div class="layout">
+      <section>
+        <p class="question" id="chartQuestion"></p>
+        <div id="chartMain"></div>
+      </section>
+      <aside>
+        <section class="panel"><h2>전체 비율</h2><div id="chartActions"></div><p class="error" id="chartNotice" role="status"></p></section>
+        <section class="panel"><h2 id="chartHandTitle"></h2><div id="chartHand"></div></section>
+      </aside>
+    </div>
+  </section>
+
+  <section id="quizBox" hidden>
+    <p class="about" id="quizTally"></p>
+    <div class="layout">
+      <section>
+        <p class="story" id="quizStory"></p>
+        <div class="board hand" id="quizHand"></div>
+        <p class="question strong" id="quizPrompt" aria-live="polite"></p>
+        <div class="options" id="quizChoices"></div>
+      </section>
+      <aside>
+        <section class="panel">
+          <label class="field wide">낼 문제
+            <select id="quizScope"><option value="">모든 상황을 섞어서</option><option value="here">보던 상황만</option></select>
+          </label>
+        </section>
+        <section class="panel" id="quizRegrets" hidden><h2>아쉬웠던 결정</h2><ul class="rows mistakes" id="quizMistakes"></ul></section>
+      </aside>
+    </div>
+  </section>
+  </div>
+
+  <div id="flopPage" hidden>
+  <p class="about">풀고 싶은 판을 고르면 두 사람의 가장 좋은 전략을 계산합니다.</p>
   <form id="setup">
     <fieldset>
       <legend>1. 플랍 전에 무슨 일이 있었나요?</legend>
       <label class="field">두 사람이 가진 칩
-        <select id="stack">
-          <option value="10">10bb</option>
-          <option value="15">15bb</option>
-          <option value="25" selected>25bb</option>
-          <option value="40">40bb</option>
-        </select>
+        <select id="stack"></select>
       </label>
       <div class="choices" id="entries">
         <label><input type="radio" name="entry" value="raiseCall" checked> <b>SB가 올리고 BB가 콜</b><small>SB가 2bb로 올렸고 BB가 따라왔습니다. <em></em></small></label>
@@ -78,10 +121,10 @@
     <div class="layout">
       <section>
         <div class="board" id="table"></div>
-        <p id="story"></p>
-        <div class="board" id="mine"></div>
-        <p class="question" id="prompt" aria-live="polite"></p>
-        <div id="choices"></div>
+        <p class="story" id="story"></p>
+        <div class="board hand" id="mine"></div>
+        <p class="question strong" id="prompt" aria-live="polite"></p>
+        <div class="options" id="choices"></div>
       </section>
       <aside>
         <section class="panel">
@@ -90,7 +133,7 @@
           </label>
           <p class="note">다음 판부터 바뀝니다.</p>
         </section>
-        <section class="panel" id="regrets" hidden><h2>아쉬웠던 결정</h2><ul class="rows" id="mistakes"></ul></section>
+        <section class="panel" id="regrets" hidden><h2>아쉬웠던 결정</h2><ul class="rows mistakes" id="mistakes"></ul></section>
       </aside>
     </div>
   </section>
@@ -110,8 +153,11 @@
       </aside>
     </div>
   </section>
+  </div>
 </main>
+<script src="common.js"></script>
 <script src="practice.js"></script>
+<script src="preflop.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

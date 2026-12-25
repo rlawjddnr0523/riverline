@@ -14,7 +14,7 @@ const HEAD_LIMIT: u64 = 16 << 10;
 const BODY_LIMIT: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_secs(10);
 
-const PAGES: [(&str, &str, &str); 4] = [
+const PAGES: [(&str, &str, &str); 6] = [
     (
         "/",
         "text/html; charset=utf-8",
@@ -26,9 +26,19 @@ const PAGES: [(&str, &str, &str); 4] = [
         include_str!("../web/app.js"),
     ),
     (
+        "/common.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/common.js"),
+    ),
+    (
         "/practice.js",
         "text/javascript; charset=utf-8",
         include_str!("../web/practice.js"),
+    ),
+    (
+        "/preflop.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/preflop.js"),
     ),
     (
         "/style.css",
@@ -211,7 +221,8 @@ mod tests {
     #[test]
     fn only_this_computers_own_page_is_answered() {
         let library = crate::library::Library::new("없는 폴더".into());
-        let api = Api::new(1 << 30, library);
+        let tables = crate::preflop::Tables::default();
+        let api = Api::new(1 << 30, library, tables);
         let ask = |host: &str, origin: Option<&str>, method: &str, path: &str, is_json| {
             let request = Request {
                 method: method.into(),

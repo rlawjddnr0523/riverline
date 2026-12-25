@@ -2,7 +2,7 @@
 name = "solve-app"
 version = "0.1.0"
 edition = "2024"
-description = "직접 풀기 화면의 시제품: 브라우저에서 스팟을 넣고, 푸는 동안에도 전략을 본다"
+description = "riverline 앱의 시제품: 플랍 전 표를 보고, 원하는 판을 직접 풀고, 연습한다"
 publish = false
 
 [dependencies]

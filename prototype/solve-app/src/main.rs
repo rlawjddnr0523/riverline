@@ -1,11 +1,12 @@
-//! 직접 풀기 화면의 시제품. 실행하면 이 컴퓨터에서만 열리는 주소를 알려 준다.
+//! riverline 앱의 시제품. 실행하면 이 컴퓨터에서만 열리는 주소를 알려 준다.
 //!
-//! `cargo run --release -- [--port 8317] [--memory-gb 8] [--library 폴더]`
+//! `cargo run --release -- [--port 8317] [--memory-gb 8] [--library 폴더] [--preflop 폴더]`
 
 mod api;
 mod http;
 mod library;
 mod practice;
+mod preflop;
 mod workbench;
 
 use std::net::{Ipv4Addr, TcpListener};
@@ -22,13 +23,16 @@ struct Options {
     memory_gb: f64,
     /// 푼 판을 저장할 폴더.
     library: PathBuf,
+    /// 엔진이 낸 프리플랍 결과 파일이 있는 폴더.
+    preflop: PathBuf,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
     let mut options = Options {
         port: 8317,
         memory_gb: 8.0,
-        library: default_library(),
+        library: data_folder().join("library"),
+        preflop: data_folder().join("preflop"),
     };
     while let Some(name) = args.next() {
         let value = args.next()?;
@@ -38,6 +42,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
                 options.memory_gb = value.parse().ok().filter(|&gb: &f64| gb > 0.0)?;
             }
             "--library" => options.library = value.into(),
+            "--preflop" => options.preflop = value.into(),
             _ => return None,
         }
     }
@@ -45,7 +50,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {
 }
 
 /// 운영체제가 앱의 파일을 두라고 정한 곳. 알 수 없으면 지금 폴더 아래다.
-fn default_library() -> PathBuf {
+fn data_folder() -> PathBuf {
     let (variable, inside) = if cfg!(windows) {
         ("APPDATA", "")
     } else if cfg!(target_os = "macos") {
@@ -54,22 +59,26 @@ fn default_library() -> PathBuf {
         ("HOME", ".local/share")
     };
     let base = std::env::var_os(variable).map(PathBuf::from);
-    base.unwrap_or_default()
-        .join(inside)
-        .join("riverline/library")
+    base.unwrap_or_default().join(inside).join("riverline")
 }
 
 fn main() -> ExitCode {
     let Some(options) = options(std::env::args().skip(1)) else {
-        eprintln!("사용법: solve-app [--port 8317] [--memory-gb 8] [--library 폴더]");
+        eprintln!(
+            "사용법: solve-app [--port 8317] [--memory-gb 8] [--library 폴더] [--preflop 폴더]"
+        );
         return ExitCode::from(2);
     };
     let memory_limit = (options.memory_gb * (1u64 << 30) as f64) as u64;
+    let (tables, problems) = preflop::Tables::read(&options.preflop);
+    for problem in problems {
+        eprintln!("플랍 전 결과를 읽지 못해 쓰지 않습니다: {problem}");
+    }
     let result = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).and_then(|listener| {
         println!("브라우저에서 http://{} 을 여세요", listener.local_addr()?);
         println!("푼 판은 {}에 저장합니다", options.library.display());
         let library = library::Library::new(options.library);
-        http::serve(listener, api::Api::new(memory_limit, library))
+        http::serve(listener, api::Api::new(memory_limit, library, tables))
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

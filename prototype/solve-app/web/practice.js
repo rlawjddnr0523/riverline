@@ -1,8 +1,6 @@
 "use strict";
 // 푼 판을 직접 쳐 보는 연습. `app.js`보다 먼저 읽히므로, 여기서는 함수와 값만 정하고 화면은 건드리지 않는다.
 
-/** 손해가 팟의 이 비율을 넘으면 큰 손해라고 한다. */
-const LARGE_LOSS = 0.05;
 /** 내 시작 패 가운데 전략대로 여기까지 오는 몫이 이보다 작으면 채점이 덜 정확하다고 알린다. */
 const RARE_SHARE = 0.01;
 const SIDES = ["oop", "ip"];
@@ -16,7 +14,7 @@ const practice = { on: false };
 /** 새 판을 열면 연습하던 것을 버린다. */
 function resetPractice() {
   Object.assign(practice, {
-    on: false, hero: 0, turn: null, chosen: null, coming: null, losses: [], count: 0, good: 0, total: 0, mistakes: [],
+    on: false, hero: 0, turn: null, chosen: null, coming: null, losses: [], score: newScore(),
   });
   $("practice").hidden = true;
   $("play").textContent = "직접 쳐 보기";
@@ -71,27 +69,13 @@ async function proceed(coming) {
   }
 }
 
-/** 가장 좋은 행동보다 평균 몇 bb를 덜 버는지. 손익을 모르면 `null`이다. */
-function lossOf({ evs }, index) {
-  if (!evs || evs.some((ev) => ev === null)) return null;
-  return Math.max(...evs) - evs[index];
-}
-
 function choose(index) {
   const { turn, hero } = practice;
-  const loss = lossOf(turn.decision, index);
+  const loss = lossOf(turn.decision.evs, index);
+  const action = label(follow(turn.path), hero, turn.decision.actions[index]);
   practice.chosen = index;
-  if (loss !== null) {
-    const good = loss <= SIMILAR_BB;
-    practice.count += 1;
-    practice.good += good ? 1 : 0;
-    practice.total += loss;
-    practice.losses.push(loss);
-    if (!good) {
-      const action = label(follow(turn.path), hero, turn.decision.actions[index]);
-      practice.mistakes.push({ path: turn.path, hand: turn.hands[hero], action, loss });
-    }
-  }
+  if (loss !== null) practice.losses.push(loss);
+  addScore(practice.score, loss, { path: turn.path, hand: turn.hands[hero], action });
   // 채점을 읽는 동안 상대의 대답을 받아 둔다. 거절당하면 '계속'을 누를 때 알린다.
   const path = join(turn.path, turn.decision.actions[index]);
   practice.coming = ask("practice", { hero: SIDES[hero], hands: turn.hands, path });
@@ -122,8 +106,6 @@ function renderPractice() {
   renderTally();
 }
 
-const cardsOf = (hand) => [card(hand.slice(0, 2)), card(hand.slice(2))];
-
 /** 지금까지 있었던 일. */
 function story(path) {
   const parts = [];
@@ -141,62 +123,21 @@ function story(path) {
   return parts.length ? `지금까지: ${parts.join(" → ")}` : "방금 바닥에 카드가 깔렸습니다.";
 }
 
-function buttons(...pairs) {
-  const row = element("p", "buttons");
-  pairs.forEach(([text, action], index) => {
-    const button = element("button", index === 0 ? "primary" : "", text);
-    button.type = "button";
-    button.onclick = action;
-    row.append(button);
-  });
-  return row;
-}
-
 function renderChoices(at, decision) {
   const { hero } = practice;
   const facing = at.bets[1 - hero] - at.bets[hero];
   $("prompt").textContent = facing > 0 ? `상대가 ${bb(facing)}를 더 걸었습니다. 무엇을 할까요?` : "내 차례입니다. 무엇을 할까요?";
-  $("choices").replaceChildren(...decision.actions.map((action, index) => {
-    const row = element("button", "action");
-    row.type = "button";
-    row.onclick = () => choose(index);
-    row.append(
-      element("span", `dot ${kind(action)}`),
-      element("span", "label", label(at, hero, action)),
-      element("b"),
-      element("span", "next", meaning(at, hero, action)),
-    );
-    return row;
-  }));
+  $("choices").replaceChildren(...decision.actions.map((action, index) => (
+    actionRow(action, label(at, hero, action), "", meaning(at, hero, action), () => choose(index))
+  )));
 }
 
 function renderVerdict(at, decision, chosen) {
   const { turn, hero } = practice;
   const { actions, frequencies, evs, equity, share } = decision;
-  const loss = lossOf(decision, chosen);
-  const pot = at.pot + at.bets[0] + at.bets[1];
-  $("prompt").textContent = loss === null ? "이 결정은 손익을 알 수 없어 채점하지 않습니다."
-    : loss <= SIMILAR_BB ? "좋은 선택입니다."
-    : `${loss <= LARGE_LOSS * pot ? "조금 아쉬운" : "손해가 큰"} 선택입니다. 가장 좋은 행동보다 평균 ${loss.toFixed(2)}bb를 덜 법니다.`;
-
-  const table = element("table");
-  const head = element("tr");
-  for (const text of ["행동", "전략이 고르는 비율", "앞으로 버는 칩"]) head.append(element("th", "", text));
-  const best = loss === null ? null : Math.max(...evs);
-  const body = element("tbody");
-  actions.forEach((action, index) => {
-    const row = element("tr", index === chosen ? "chosen" : "");
-    row.append(
-      element("th", "", label(at, hero, action) + (index === chosen ? " (내 선택)" : "")),
-      element("td", "", frequencies ? percent(frequencies[index]) : "모름"),
-      element("td", loss !== null && evs[index] === best ? "best" : "", evs?.[index] == null ? "모름" : `${signed(evs[index])}bb`),
-    );
-    body.append(row);
-  });
-  const thead = element("thead");
-  thead.append(head);
-  table.append(thead, body);
-
+  const loss = lossOf(evs, chosen);
+  $("prompt").textContent = verdictOf(loss, at.pot + at.bets[0] + at.bets[1]);
+  const names = actions.map((action) => label(at, hero, action));
   const notes = [];
   if (loss !== null && loss <= SIMILAR_BB && frequencies[chosen] < 0.05) {
     notes.push("전략이 이 패로 거의 고르지 않는 행동이지만, 손익은 가장 좋은 행동과 거의 같습니다.");
@@ -206,7 +147,7 @@ function renderVerdict(at, decision, chosen) {
   const { path, hands } = turn;
   $("choices").replaceChildren(
     buttons(["계속", () => proceed(practice.coming)], ["이 상황의 전략 보기", () => leavePractice(path, hands[hero])]),
-    table,
+    choiceTable(names, frequencies, evs ?? actions.map(() => null), "앞으로 버는 칩", chosen),
     ...notes.map((text) => element("p", "note", text)),
   );
 }
@@ -229,20 +170,9 @@ function renderOver({ winner, categories, results }) {
 }
 
 function renderTally() {
-  const { count, good, total, mistakes } = practice;
-  $("tally").textContent = count === 0 ? "상대는 푼 전략대로 칩니다. 내 차례에 무엇을 할지 고르면 얼마나 좋은 선택이었는지 알려 드립니다."
-    : `지금까지 결정 ${count}번 중 ${good}번이 좋은 선택이었습니다. `
-      + (total / count < 0.005 ? "손해는 거의 없습니다." : `결정 한 번에 평균 ${(total / count).toFixed(2)}bb를 손해 봤습니다.`);
-  $("regrets").hidden = mistakes.length === 0;
-  const worst = [...mistakes].sort((a, b) => b.loss - a.loss).slice(0, 5);
-  $("mistakes").replaceChildren(...worst.map(({ path, hand, action, loss }) => {
-    const row = element("li");
-    const text = element("span", "what");
-    text.append(...cardsOf(hand), ` ${action}`, element("small", "", `평균 ${loss.toFixed(2)}bb 손해`));
-    const show = element("button", "", "전략 보기");
-    show.type = "button";
-    show.onclick = () => leavePractice(path, hand);
-    row.append(text, show);
-    return row;
-  }));
+  const { score } = practice;
+  $("tally").textContent = score.count > 0 ? scoreText(score)
+    : "상대는 푼 전략대로 칩니다. 내 차례에 무엇을 할지 고르면 얼마나 좋은 선택이었는지 알려 드립니다.";
+  $("regrets").hidden = score.mistakes.length === 0;
+  $("mistakes").replaceChildren(...mistakeRows(score, ({ path, hand }) => leavePractice(path, hand)));
 }

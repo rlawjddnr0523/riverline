@@ -1,28 +1,24 @@
 //! 화면이 보낸 JSON을 작업대의 일로 바꾸고, 답을 JSON으로 돌려준다.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gto_solver::{
     Action, BetTree, CardSet, Combo, FlopEntry, HandCategory, HandClass, NodeDetails, PathError,
-    Player, PreflopActions, PreflopFlop, PreflopGame, PreflopSolveConfig, Range, SavedSolution,
-    Solution, SpotConfig, check_node_path, estimate, parse_cards,
+    Player, Range, SavedSolution, Solution, SpotConfig, check_node_path, estimate, parse_cards,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::library::{Library, Title};
 use crate::practice::{self, Dice, Ending, Stop};
+use crate::preflop::{Origin, Table, Tables};
 use crate::workbench::{Finished, Workbench};
 
-/// 플랍 이후를 모를 때 먼저 행동하는 BB가 자기 승률에서 챙기는 몫의 비율. 엔진이 되풀이를 시작할 때
-/// 쓰는 값과 같다.
-const OOP_FACTOR: f64 = 0.85;
-/// 이보다 드물게 나오는 상황은 레인지를 어림할 수 없어 풀지 않는다.
+/// 화면에서 고를 수 있는 시작 스택(bb).
+const STACKS: [f64; 4] = [10.0, 15.0, 25.0, 40.0];
+/// 이보다 드물게 나오는 상황은 레인지를 믿을 수 없어 풀지 않는다.
 const RAREST_START: f64 = 0.001;
-/// 시작 레인지에서 이보다 드물게 하는 패는 뺀다.
-const RAREST_HAND: f64 = 0.001;
 
 /// 풀어 달라는 스팟.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -44,7 +40,7 @@ pub struct SpotRequest {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Start {
-    /// 프리플랍 상황. 레인지는 플랍 이후를 승률로 어림한 프리플랍 풀이에서 온다.
+    /// 프리플랍 상황. 레인지는 그 스택의 플랍 전 표에서 온다.
     Preflop { stack: f64, entry: Entry },
     /// 직접 적은 레인지.
     Custom {
@@ -98,23 +94,13 @@ impl<E: std::fmt::Display> From<E> for Refusal {
     }
 }
 
-/// 한 스택의 프리플랍 풀이에서 플랍이 깔리는 지점 하나.
-struct FlopStart {
-    flop: PreflopFlop,
-    /// 핸드 하나에서 이 지점에 이를 확률.
-    reach: f64,
-    sb: Range,
-    bb: Range,
-}
-
 pub struct Api {
     bench: Workbench,
     memory_limit: u64,
     library: Arc<Library>,
     /// 마지막으로 연 판. 화면을 새로 열어도 이어서 볼 수 있게 한다.
     shown: Mutex<Option<Shown>>,
-    /// 스택마다의 프리플랍 풀이. 열쇠는 스택의 비트다.
-    starts: Mutex<HashMap<u64, Arc<Vec<FlopStart>>>>,
+    tables: Tables,
 }
 
 enum Shown {
@@ -141,13 +127,13 @@ struct Kept {
 
 impl Api {
     /// 예상 메모리가 `memory_limit`바이트를 넘는 스팟은 풀지 않는다. 다 푼 판은 `library`에 저장한다.
-    pub fn new(memory_limit: u64, library: Library) -> Api {
+    pub fn new(memory_limit: u64, library: Library, tables: Tables) -> Api {
         Api {
             bench: Workbench::default(),
             memory_limit,
             library: Arc::new(library),
             shown: Mutex::default(),
-            starts: Mutex::default(),
+            tables,
         }
     }
 
@@ -161,7 +147,8 @@ impl Api {
             ("POST", "resume") => self.resume(body),
             ("GET", "node") => self.node(query),
             ("POST", "practice") => self.practice(body),
-            ("GET", "situations") => self.situations(query),
+            ("GET", "stacks") => Ok(self.stacks()),
+            ("GET", "preflop") => self.preflop(query),
             ("GET", "library") => Ok(json!(self.library.list())),
             ("POST", "open") => self.open(body),
             ("POST", "delete") => self.delete(body),
@@ -209,12 +196,14 @@ impl Api {
         let kept = Arc::clone(kept);
         let request = request.clone();
         let (pot, stack) = (spot.starting_pot, spot.effective_stack);
+        let guessed = self.is_guessed(&request.start);
         Box::new(move |solution: &Solution| {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             let title = Title {
                 request: request.clone(),
                 pot,
                 stack,
+                guessed,
                 iterations: solution.iterations(),
                 exploitability: solution.exploitability(),
                 saved_at: now.unwrap_or_default().as_secs(),
@@ -265,6 +254,7 @@ impl Api {
                 "request": title.request,
                 "pot": title.pot,
                 "stack": title.stack,
+                "guessed": title.guessed,
                 "progress": {
                     "state": "saved",
                     "iterations": title.iterations,
@@ -282,6 +272,7 @@ impl Api {
                     "request": request,
                     "pot": spot.starting_pot,
                     "stack": spot.effective_stack,
+                    "guessed": self.is_guessed(&request.start),
                     "progress": status,
                     "saveError": lock(kept).error,
                 })
@@ -368,22 +359,21 @@ impl Api {
         })
     }
 
-    /// `stack`에서 프리플랍 상황마다 핸드 하나에서 나올 확률. 풀 수 없을 만큼 드물면 `null`이다.
-    fn situations(&self, query: &str) -> Result<Value, Refusal> {
+    /// 고를 수 있는 스택과, 그 표가 어림한 것인지.
+    fn stacks(&self) -> Value {
+        let stack = |stack| json!({ "stack": stack, "guessed": !self.tables.is_solved(stack) });
+        STACKS.map(stack).into()
+    }
+
+    /// `stack`의 플랍 전 표.
+    fn preflop(&self, query: &str) -> Result<Value, Refusal> {
         let stack: f64 = parameter(query, "stack").unwrap_or_default().parse()?;
-        let starts = self.starts(stack)?;
-        let reach = |entry: Entry| {
-            let start = starts
-                .iter()
-                .find(|start| start.flop.entry == entry.into())?;
-            (start.reach >= RAREST_START).then_some(start.reach)
-        };
-        Ok(json!({
-            "limpCheck": reach(Entry::LimpCheck),
-            "limpRaiseCall": reach(Entry::LimpRaiseCall),
-            "raiseCall": reach(Entry::RaiseCall),
-            "threeBetCall": reach(Entry::ThreeBetCall),
-        }))
+        Ok(table_json(&*self.tables.at(stack)?))
+    }
+
+    /// 시작 레인지가 어림한 표에서 오는지.
+    fn is_guessed(&self, start: &Start) -> bool {
+        matches!(start, Start::Preflop { stack, .. } if !self.tables.is_solved(*stack))
     }
 
     fn spot(&self, request: &SpotRequest) -> Result<SpotConfig, Refusal> {
@@ -402,11 +392,10 @@ impl Api {
         }
         match &request.start {
             Start::Preflop { stack, entry } => {
-                let starts = self.starts(*stack)?;
+                let table = self.tables.at(*stack)?;
                 let entry = FlopEntry::from(*entry);
-                let start = starts
-                    .iter()
-                    .find(|start| start.flop.entry == entry)
+                let start = table
+                    .start(entry)
                     .ok_or("이 스택에서는 나올 수 없는 상황입니다")?;
                 if start.reach < RAREST_START {
                     return Err(Refusal(format!(
@@ -414,8 +403,8 @@ impl Api {
                     )));
                 }
                 Ok(SpotConfig {
-                    oop_range: start.bb.clone(),
-                    ip_range: start.sb.clone(),
+                    oop_range: start.bb,
+                    ip_range: start.sb,
                     starting_pot: start.flop.pot,
                     effective_stack: start.flop.effective_stack,
                     previous_aggressor: match entry {
@@ -448,39 +437,6 @@ impl Api {
             }
         }
     }
-
-    fn starts(&self, stack: f64) -> Result<Arc<Vec<FlopStart>>, Refusal> {
-        let mut known = lock(&self.starts);
-        if let Some(starts) = known.get(&stack.to_bits()) {
-            return Ok(Arc::clone(starts));
-        }
-        let game = PreflopGame::new(stack, &PreflopActions::default())?;
-        let values = game.equity_flop_values(OOP_FACTOR)?;
-        let solution = game.solve(&values, &PreflopSolveConfig::default())?;
-        let range = |frequencies: &[f64; HandClass::COUNT]| {
-            let items: Vec<String> = HandClass::all()
-                .map(|class| (class, frequencies[class.index()]))
-                .filter(|&(_, frequency)| frequency >= RAREST_HAND)
-                .map(|(class, frequency)| format!("{class}:{frequency:.4}"))
-                .collect();
-            // 하나도 없으면 빈 레인지다. 그런 상황은 드물어서 풀지 않는다.
-            items.join(",").parse::<Range>().unwrap_or_default()
-        };
-        let starts = game
-            .flops()
-            .iter()
-            .zip(&solution.values.flops)
-            .map(|(flop, reach)| FlopStart {
-                flop: flop.clone(),
-                reach: reach.reach,
-                sb: range(&reach.sb),
-                bb: range(&reach.bb),
-            })
-            .collect();
-        let starts = Arc::new(starts);
-        known.insert(stack.to_bits(), Arc::clone(&starts));
-        Ok(starts)
-    }
 }
 
 impl From<Entry> for FlopEntry {
@@ -490,6 +446,17 @@ impl From<Entry> for FlopEntry {
             Entry::LimpRaiseCall => FlopEntry::LimpRaiseCall,
             Entry::RaiseCall => FlopEntry::RaiseCall,
             Entry::ThreeBetCall => FlopEntry::ThreeBetCall,
+        }
+    }
+}
+
+impl From<FlopEntry> for Entry {
+    fn from(entry: FlopEntry) -> Entry {
+        match entry {
+            FlopEntry::LimpCheck => Entry::LimpCheck,
+            FlopEntry::LimpRaiseCall => Entry::LimpRaiseCall,
+            FlopEntry::RaiseCall => Entry::RaiseCall,
+            FlopEntry::ThreeBetCall => Entry::ThreeBetCall,
         }
     }
 }
@@ -608,9 +575,65 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 화면이 쓰는 플랍 전 표. 시작 패마다의 값은 `[도달, [행동별 빈도], [행동별 손익]]`이다. 손익은 카드를 받기
+/// 전의 칩을 0으로 둔 것이다. 플랍은 풀 수 없을 만큼 드물면 `reach`가 `null`이다.
+fn table_json(table: &Table) -> Value {
+    let decisions = table.game.decisions().iter().zip(&table.decisions);
+    let decisions: serde_json::Map<String, Value> = decisions
+        .map(|(known, decision)| {
+            let hands = HandClass::all().zip(&decision.hands);
+            let hands: serde_json::Map<String, Value> = hands
+                .map(|(class, hand)| {
+                    let frequencies: Vec<f64> =
+                        hand.frequencies.iter().copied().map(short).collect();
+                    let evs: Vec<_> = hand.action_evs.iter().map(|ev| ev.map(short)).collect();
+                    (class.to_string(), json!([hand.reach, frequencies, evs]))
+                })
+                .collect();
+            let averages = decision.average_frequencies.iter().copied();
+            let value = json!({
+                "player": known.player.to_string(),
+                "reach": decision.reach,
+                "actions": known.actions.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "frequencies": averages.map(short).collect::<Vec<_>>(),
+                "hands": hands,
+            });
+            (known.path.clone(), value)
+        })
+        .collect();
+    let flops: serde_json::Map<String, Value> = table
+        .flops()
+        .map(|(flop, reach)| {
+            let value = json!({
+                "entry": Entry::from(flop.entry),
+                "pot": flop.pot,
+                "reach": (reach >= RAREST_START).then_some(reach),
+            });
+            (flop.path.clone(), value)
+        })
+        .collect();
+    let (guessed, converged, loss) = match table.origin {
+        Origin::Guessed => (true, false, None),
+        Origin::Solved { converged, loss_bb } => (false, converged, loss_bb),
+    };
+    json!({
+        "stack": table.game.starting_stack(),
+        "guessed": guessed,
+        "converged": converged,
+        "loss": loss,
+        "decisions": decisions,
+        "flops": flops,
+    })
+}
+
+/// 소수점 아래 네 자리까지 남긴다.
+fn short(value: f64) -> f64 {
+    (value * 1e4).round() / 1e4
+}
+
 /// 화면이 쓰는 결정 노드. 콤보마다의 값은 `[도달, [행동별 빈도], [행동별 EV], 승률]`이다.
 fn node_json(details: &NodeDetails, exploitability: f64, next: &[&str]) -> Value {
-    let short = |value: f32| (f64::from(value) * 1e4).round() / 1e4;
+    let short = |value: f32| short(value.into());
     let strategy = &details.strategy;
     let combos: serde_json::Map<String, Value> = strategy
         .combos
@@ -695,7 +718,11 @@ mod tests {
         let name = format!("solve-app-api-{name}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         Bench {
-            api: Api::new(memory_limit, Library::new(folder.clone())),
+            api: Api::new(
+                memory_limit,
+                Library::new(folder.clone()),
+                Tables::default(),
+            ),
             folder,
         }
     }
@@ -937,7 +964,7 @@ mod tests {
         };
         let reply = post(&api, "estimate", &request(25.0, "raiseCall"));
         assert_eq!(reply.status, 200, "{reply:?}");
-        // 앤티를 뺀 칩은 두 사람이 2bb씩 낸 뒤의 것이다.
+        // 두 사람이 2bb씩 낸 뒤에 남은 칩이다.
         assert_eq!(reply.body["stack"], 23.0);
         assert!(reply.body["memoryBytes"].as_u64().unwrap() > 100 << 20);
         let two = {
@@ -955,11 +982,6 @@ mod tests {
                 .unwrap()
                 .contains("거의 나오지 않아")
         );
-        let situations = api.handle("GET", "situations", "stack=25", b"").body;
-        assert!(situations["threeBetCall"].is_null());
-        let raise_call = situations["raiseCall"].as_f64().unwrap();
-        assert!((0.01..0.5).contains(&raise_call), "{situations}");
-        assert_eq!(api.handle("GET", "situations", "stack=x", b"").status, 400);
 
         let spot: SpotRequest = serde_json::from_value(request(25.0, "limpRaiseCall")).unwrap();
         let spot = api.spot(&spot).ok().unwrap();
@@ -968,6 +990,44 @@ mod tests {
         // 레이즈한 BB의 레인지가 콜한 SB의 레인지보다 좁다.
         let [bb, sb] = [&spot.oop_range, &spot.ip_range].map(|range| range.iter().count());
         assert!(0 < bb && bb < sb && sb < 1326, "{bb} {sb}");
+    }
+
+    #[test]
+    fn a_preflop_table_is_shown() {
+        let api = bench("table", 1 << 30);
+        let stacks = api.handle("GET", "stacks", "", b"").body;
+        assert_eq!(stacks[1], json!({ "stack": 15.0, "guessed": true }));
+        for query in ["stack=x", "stack=0", ""] {
+            assert_eq!(api.handle("GET", "preflop", query, b"").status, 400);
+        }
+
+        let table = api.handle("GET", "preflop", "stack=25", b"").body;
+        assert_eq!(
+            (&table["guessed"], &table["stack"]),
+            (&json!(true), &json!(25.0))
+        );
+        let first = &table["decisions"][""];
+        assert_eq!(first["player"], "sb");
+        assert!((first["reach"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(
+            first["actions"],
+            json!(["fold", "limp", "raise2bb", "allin"])
+        );
+        assert_eq!(first["hands"].as_object().unwrap().len(), HandClass::COUNT);
+        // 가장 약한 패를 버리면 낸 0.5bb를 잃고, AA로 버리는 일은 없다.
+        assert_eq!(first["hands"]["72o"][2][0], -0.5);
+        assert_eq!(first["hands"]["AA"][1][0], 0.0);
+        assert_eq!(table["decisions"]["limp/raise3bb"]["player"], "sb");
+
+        let raise_call = &table["flops"]["raise2bb/call"];
+        assert_eq!(
+            (&raise_call["entry"], &raise_call["pot"]),
+            (&json!("raiseCall"), &json!(4.0))
+        );
+        let reach = raise_call["reach"].as_f64().unwrap();
+        assert!((0.01..0.5).contains(&reach), "{raise_call}");
+        // 25bb에서 3벳에 콜하는 일은 거의 없다.
+        assert!(table["flops"]["raise2bb/raise6bb/call"]["reach"].is_null());
     }
 
     #[test]

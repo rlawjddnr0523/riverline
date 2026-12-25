@@ -1,14 +1,10 @@
 "use strict";
-const RANKS = "AKQJT98765432";
-const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
+// 화면을 오가는 일과, 판을 골라 풀고 그 전략을 보는 화면. 가장 나중에 읽힌다.
+
 /** 여기까지 다듬으면 멈춘다. 처음 팟에 대한 비율이다. */
 const TARGET = 0.0015;
 /** 여기까지 오면 손익은 안정되고 비율은 아직 움직인다(ADR 0003). */
 const ROUGH = 0.005;
-/** 두 행동의 손익 차이가 이보다 작으면 어느 쪽이든 비슷하다고 알린다. */
-const SIMILAR_BB = 0.03;
-/** 가장 자주 오는 패와 비교해 이보다 드물면 빈 칸으로 둔다. */
-const EMPTY_SHARE = 0.01;
 /** 오차가 이 배만큼 줄 때마다 보고 있는 전략을 새로 받는다. */
 const REFRESH = 0.8;
 const ENTRIES = {
@@ -28,42 +24,10 @@ let spot = null;
 const view = { path: "", hand: null, kept: null, node: null, exploitability: Infinity, wanted: "", waiting: false, asked: 0 };
 /** 지금 풀이가 멈출 오차. 처음에는 `TARGET`이고 더 정밀하게 풀면 낮아진다. */
 let goal = TARGET;
+let solving = false;
 /** 진행을 물은 기록: [걸린 시간(초), 오차]. 남은 시간을 어림한다. */
 let history = [];
 const picked = [];
-
-const $ = (id) => document.getElementById(id);
-const join = (path, step) => (path ? path + "/" + step : step);
-const bb = (value) => `${Number(value.toFixed(1))}bb`;
-const percent = (value) => (value > 0 && value < 0.01 ? "1% 미만" : Math.round(100 * value) + "%");
-const signed = (value) => (value < -0.004 ? "−" : "") + Math.abs(value).toFixed(2);
-const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-const stepsOf = (path) => (path ? path.split("/") : []);
-
-function element(tag, className, text) {
-  const made = document.createElement(tag);
-  if (className) made.className = className;
-  if (text !== undefined) made.textContent = text;
-  return made;
-}
-
-/** 서버에 묻는다. 거절당하면 까닭을 적은 오류를 던진다. */
-async function ask(path, body) {
-  const options = body === undefined ? {} : {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  };
-  let reply;
-  try {
-    reply = await fetch("api/" + path, options);
-  } catch {
-    throw new Error("계산 프로그램이 응답하지 않습니다. 프로그램이 켜져 있는지 확인해 주세요.");
-  }
-  const answer = await reply.json();
-  if (!reply.ok) throw new Error(answer.error || "요청을 처리하지 못했습니다.");
-  return answer;
-}
 
 // ───────── 판 고르기 ─────────
 
@@ -118,21 +82,35 @@ function complain(error) {
   $("problem").hidden = !error;
 }
 
-let stacks = 0;
+/** 고를 수 있는 스택. `[{ stack, guessed }]`이고 `guessed`는 플랍 전 표를 어림했다는 뜻이다. */
+let stacks = [];
+
+function renderStackOptions() {
+  $("stack").replaceChildren(...stacks.map(({ stack, guessed }) => {
+    const option = element("option", "", `${stack}bb${guessed ? " (시작 패를 어림)" : ""}`);
+    option.value = stack;
+    return option;
+  }));
+  $("stack").value = favorite();
+}
+
+const entryInput = (entry) => document.querySelector(`input[name="entry"][value="${entry}"]`);
+
+let stackChanges = 0;
 /** 고른 스택에서 상황마다 얼마나 자주 나오는지 보여 주고, 거의 나오지 않는 상황은 고를 수 없게 한다. */
 async function stackChanged() {
-  const mine = ++stacks;
+  const mine = ++stackChanges;
   const stack = $("stack").value;
-  let found;
+  let flops;
   try {
-    found = await ask("situations?stack=" + stack);
+    flops = Object.values((await tableAt(stack)).flops);
   } catch (error) {
-    if (mine === stacks) complain(error);
+    if (mine === stackChanges) complain(error);
     return;
   }
-  if (mine !== stacks) return;
-  for (const [entry, reach] of Object.entries(found)) {
-    const input = document.querySelector(`input[name="entry"][value="${entry}"]`);
+  if (mine !== stackChanges) return;
+  for (const { entry, reach } of flops) {
+    const input = entryInput(entry);
     input.disabled = reach === null;
     input.closest("label").classList.toggle("off", reach === null);
     input.closest("label").querySelector("em").textContent = reach === null
@@ -140,10 +118,24 @@ async function stackChanged() {
       : `100판에 ${reach < 0.01 ? "한 번도 안 되게" : `${Math.round(100 * reach)}번쯤`} 나옵니다`;
   }
   if (document.querySelector('input[name="entry"]:checked').disabled) {
-    const common = Object.keys(found).sort((a, b) => (found[b] ?? 0) - (found[a] ?? 0))[0];
-    document.querySelector(`input[name="entry"][value="${common}"]`).checked = true;
+    const [common] = [...flops].sort((a, b) => (b.reach ?? 0) - (a.reach ?? 0));
+    entryInput(common.entry).checked = true;
     changed();
   }
+}
+
+/** 플랍 전 표에서 고른 상황을 넣어 둔다. 푸는 중이면 하지 않고 거짓을 돌려준다. */
+function setUp(stack, entry) {
+  if (solving) return false;
+  if (spot) pickAnother();
+  $("stack").value = stack;
+  entryInput(entry).disabled = false;
+  entryInput(entry).checked = true;
+  stackChanged();
+  changed();
+  location.hash = "#flop";
+  scrollTo(0, 0);
+  return true;
 }
 
 let changes = 0;
@@ -226,7 +218,7 @@ function open(status) {
     board: asked.board.match(/../g), pot, stack,
     players: preflop ? ["BB", "SB"] : ["먼저 하는 쪽", "나중에 하는 쪽"],
     title: titleOf(from),
-    guessed: preflop,
+    guessed: status.guessed,
   };
   Object.assign(view, { path: "", hand: null, kept: null, node: null, exploitability: Infinity, wanted: "", waiting: false });
   history = [];
@@ -274,6 +266,8 @@ async function watch() {
 function showProgress({ progress, saveError }) {
   const { state, iterations, exploitability, first_exploitability: first, target, seconds } = progress;
   goal = target;
+  solving = state === "solving";
+  $("flopTab").textContent = solving ? "직접 풀기 (푸는 중)" : "직접 풀기";
   const done = state === "finished";
   const known = exploitability !== null;
   if (state === "solving" && known && history.at(-1)?.[1] !== exploitability) history.push([seconds, exploitability]);
@@ -361,14 +355,6 @@ function betAfter(at, player, action) {
   return at.bets[player];
 }
 
-function kind(action) {
-  if (action === "fold") return "fold";
-  if (action === "allin") return "allin";
-  if (action.startsWith("raise")) return "raise";
-  if (action.startsWith("bet")) return Number(action.slice(3)) > 60 ? "big" : "raise";
-  return "passive";
-}
-
 function label(at, player, action) {
   const names = { fold: "폴드", check: "체크", call: "콜", allin: `올인 ${bb(at.stack)}` };
   if (names[action]) return names[action];
@@ -391,12 +377,6 @@ function after(path, action, next) {
   if (next === "card") return "누르면 다음 카드를 고릅니다";
   if (action === "fold") return "여기서 판이 끝납니다";
   return follow(path).board.length === 5 ? "패를 공개하고 승부합니다" : "카드를 끝까지 깔고 승부합니다";
-}
-
-function card(name, tag = "span") {
-  const made = element(tag, `card ${name[1]}`, `${name[0]}${SUITS[name[1]]}`);
-  made.setAttribute("aria-label", name);
-  return made;
 }
 
 const className = (combo) => {
@@ -456,7 +436,7 @@ function render() {
   const at = follow(path);
   $("result").hidden = practice.on;
   $("about").textContent = `${spot.title}. 처음 팟 ${bb(spot.pot)}, 처음에 남은 칩 ${bb(spot.stack)}.`
-    + (spot.guessed ? " 두 사람의 시작 패는 승률로 어림한 플랍 전 전략에서 왔습니다." : "");
+    + (spot.guessed ? " 두 사람의 시작 패는 어림한 플랍 전 표에서 왔습니다. 정밀한 표가 나오면 이 전략도 달라집니다." : "");
   renderBoard(at);
   renderPath();
   $("side").hidden = Boolean(node.card);
@@ -489,28 +469,19 @@ function renderBoard(at) {
 }
 
 function renderPath() {
-  const parts = [];
-  const add = (text, path) => {
-    const button = element("button", "", text);
-    button.type = "button";
-    button.disabled = path === view.path;
-    button.onclick = () => go(path);
-    if (parts.length) parts.push(element("span", "", "→"));
-    parts.push(button);
-  };
-  add("플랍", "");
+  const places = [["플랍", ""]];
   let path = "";
   for (const step of stepsOf(view.path)) {
     const at = follow(path);
     path = join(path, step);
     if (step.includes(":")) {
       const [street, name] = step.split(":");
-      add(`${street === "turn" ? "턴" : "리버"} ${name[0]}${SUITS[name[1]]}`, path);
+      places.push([`${street === "turn" ? "턴" : "리버"} ${name[0]}${SUITS[name[1]]}`, path]);
     } else {
-      add(`${spot.players[at.player]} ${label(at, at.player, step)}`, path);
+      places.push([`${spot.players[at.player]} ${label(at, at.player, step)}`, path]);
     }
   }
-  $("path").replaceChildren(...parts);
+  showPath($("path"), places, view.path, go);
 }
 
 function renderDeck(at, street) {
@@ -534,56 +505,24 @@ function renderDeck(at, street) {
 }
 
 function renderMatrix(at, node, groups, most, visible) {
-  const matrix = element("div", "matrix");
-  for (let row = 0; row < 13; row++) {
-    for (let column = 0; column < 13; column++) {
-      const [high, low] = [RANKS[Math.min(row, column)], RANKS[Math.max(row, column)]];
-      const name = high + low + (row === column ? "" : column > row ? "s" : "o");
-      const shown = visible(name);
-      const cell = element(shown ? "button" : "div", shown ? "cell" : "cell empty");
-      if (shown) {
-        const group = groups[name];
-        cell.type = "button";
-        cell.setAttribute("aria-pressed", name === view.hand);
-        const summary = node.actions.map((action, index) => [label(at, node.player, action), group.frequencies[index]])
-          .filter(([, frequency]) => frequency >= 0.005)
-          .map(([text, frequency]) => `${text} ${percent(frequency)}`);
-        cell.title = `${name}: ${summary.join(", ")}`;
-        cell.setAttribute("aria-label", cell.title);
-        const bars = element("div", "bars");
-        bars.style.height = `${(100 * group.share) / most}%`;
-        node.actions.forEach((action, index) => {
-          const bar = element("div", kind(action));
-          bar.style.width = `${100 * group.frequencies[index]}%`;
-          bars.append(bar);
-        });
-        cell.append(bars);
-        cell.onclick = () => { view.hand = name; render(); };
-      }
-      cell.append(element("span", "name", name));
-      matrix.append(cell);
-    }
-  }
+  const names = node.actions.map((action) => label(at, node.player, action));
+  const matrix = handMatrix(node.actions, names, view.hand, (name) => visible(name) && {
+    height: groups[name].share / most,
+    frequencies: groups[name].frequencies,
+    onclick: () => { view.hand = name; render(); },
+  });
   $("main").replaceChildren(matrix, element("p", "legend",
     "칸 하나가 시작 패 한 종류입니다. 색의 너비가 그 행동을 하는 비율이고, 칸이 낮게 차 있으면 여기까지 오는 일이 드문 패입니다. 빈 칸은 이 사람이 들고 있지 않은 패입니다."));
 }
 
 function renderActions(at, node) {
-  $("actions").replaceChildren(...node.actions.map((action, index) => {
-    const next = node.next[index];
-    const row = element(next === "over" ? "div" : "button", "action");
-    if (next !== "over") {
-      row.type = "button";
-      row.onclick = () => go(join(view.path, action));
-    }
-    row.append(
-      element("span", `dot ${kind(action)}`),
-      element("span", "label", label(at, node.player, action)),
-      element("b", "", percent(node.frequencies[index])),
-      element("span", "next", `${meaning(at, node.player, action)}. ${after(view.path, action, next)}`),
-    );
-    return row;
-  }));
+  $("actions").replaceChildren(...node.actions.map((action, index) => actionRow(
+    action,
+    label(at, node.player, action),
+    percent(node.frequencies[index]),
+    `${meaning(at, node.player, action)}. ${after(view.path, action, node.next[index])}`,
+    node.next[index] === "over" ? null : () => go(join(view.path, action)),
+  )));
 }
 
 function renderHand(at, node, group) {
@@ -630,6 +569,28 @@ function renderHand(at, node, group) {
 
 // ───────── 시작 ─────────
 
+/** 판을 닫고 고르는 화면으로 돌아간다. */
+function pickAnother() {
+  watching += 1;
+  $("setup").hidden = false;
+  $("progress").hidden = true;
+  $("result").hidden = true;
+  resetPractice();
+  changed();
+  loadLibrary();
+}
+
+/** 주소의 `#` 다음에 적힌 화면을 보여 준다. */
+function showPage() {
+  const flop = location.hash === "#flop";
+  $("flopPage").hidden = !flop;
+  $("preflopPage").hidden = flop;
+  for (const [tab, on] of [["flopTab", flop], ["preflopTab", !flop]]) {
+    if (on) $(tab).setAttribute("aria-current", "page");
+    else $(tab).removeAttribute("aria-current");
+  }
+}
+
 $("setup").addEventListener("submit", start);
 $("setup").addEventListener("input", changed);
 $("stack").addEventListener("change", stackChanged);
@@ -638,19 +599,29 @@ $("stop").onclick = () => ask("stop", {}).catch((error) => { $("state").textCont
 $("resume").onclick = () => resume(goal);
 $("finer").onclick = () => resume(view.exploitability / 3);
 $("play").onclick = () => (practice.on ? leavePractice(view.path) : enterPractice());
-$("again").onclick = () => {
-  watching += 1;
-  $("setup").hidden = false;
-  $("progress").hidden = true;
-  $("result").hidden = true;
-  resetPractice();
-  changed();
-  loadLibrary();
-};
+$("again").onclick = pickAnother;
 $("quiet").checked = localStorage.getItem("quiet") === "yes";
 $("quiet").onchange = () => localStorage.setItem("quiet", $("quiet").checked ? "yes" : "no");
-renderPicker();
-changed();
-stackChanged();
-// 화면을 새로 열어도 풀던 판을 이어서 본다.
-ask("status").then((status) => (status ? open(status) : loadLibrary()), complain);
+addEventListener("hashchange", showPage);
+
+async function begin() {
+  try {
+    const [found, status] = await Promise.all([ask("stacks"), ask("status")]);
+    stacks = found;
+    // 화면을 새로 열어도 풀던 판을 이어서 본다.
+    if (status && !location.hash) location.replace("#flop");
+    showPage();
+    renderStackOptions();
+    renderPicker();
+    changed();
+    stackChanged();
+    startPreflop();
+    if (status) open(status);
+    else loadLibrary();
+  } catch (error) {
+    showPage();
+    $("chartNote").textContent = error.message;
+    complain(error);
+  }
+}
+begin();

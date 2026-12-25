@@ -29,6 +29,8 @@ pub struct Title {
     pub request: SpotRequest,
     pub pot: f64,
     pub stack: f64,
+    /// 시작 레인지가 승률로 어림한 플랍 전 표에서 왔는지.
+    pub guessed: bool,
     pub iterations: u32,
     pub exploitability: f64,
     /// 저장한 때. 1970년부터 센 초다.
@@ -157,6 +159,7 @@ mod tests {
             .unwrap(),
             pot: 10.0,
             stack: 20.0,
+            guessed: false,
             iterations: 10,
             exploitability: 0.005,
             saved_at,
