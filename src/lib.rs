@@ -26,7 +26,9 @@ mod routes;
 mod solution;
 mod spot;
 mod symmetry;
+mod table_game;
 mod tables;
+mod three_way;
 mod tree;
 mod values;
 
@@ -67,4 +69,9 @@ pub use solution::{
     estimate, solve, solve_observed, solve_with_progress,
 };
 pub use spot::{Player, SpotConfig, SpotError};
+pub use table_game::{
+    RivalOverlap, Seat, TableDecision, TableEnd, TableGame, TableSolution, TableSolveConfig,
+    TableValues, ThreeSeatModel,
+};
+pub use three_way::{ThreeWayEquities, ThreeWayMatchup};
 pub use tree::{Action, BetSize, BetTree};

@@ -1,0 +1,209 @@
+//! 세 명이 앉은 게임의 손익을 정의대로 하나하나 더한 값과 비교한다.
+//!
+//! 끝나는 곳마다 세 사람의 클래스를 모두 넣어 본다. 자리마다 승률이 다르게 쓰이므로, 자리나 상대의 순서를
+//! 바꿔 읽으면 여기서 드러난다.
+
+use gto_solver::{
+    CardSet, Combo, HandClass, PreflopActions, PreflopGame, PreflopStrategy, RivalOverlap, Seat,
+    TableEnd, TableGame, TableSolveConfig, ThreeSeatModel, ThreeWayEquities, all_in_matchup,
+};
+use rayon::prelude::*;
+
+const CLASSES: usize = HandClass::COUNT;
+const FACTOR: f64 = PreflopGame::DEFAULT_OOP_FACTOR;
+/// 둘이 볼 때의 수와 섞어 쓰면 드러나도록 다르게 둔다.
+const THREE_WAY_FACTOR: f64 = 0.7;
+
+/// 셋의 승률 대신 쓰는 아무 수. 두 상대를 바꿔도 같다.
+fn odd_share(own: usize, a: usize, b: usize) -> f64 {
+    ((own * 7_919 + (a + b) * 104_729 + a * b * 31) % 1_000 + 1) as f64
+}
+
+fn odd_equities() -> ThreeWayEquities {
+    let mut bytes = Vec::new();
+    for own in 0..CLASSES {
+        for a in 0..CLASSES {
+            for b in a..CLASSES {
+                bytes.extend((odd_share(own, a, b) as u64).to_le_bytes());
+            }
+        }
+    }
+    ThreeWayEquities::from_bytes(&bytes).unwrap()
+}
+
+/// 플랍부터 행동하는 순서.
+fn acts(seat: Seat) -> usize {
+    match seat {
+        Seat::Sb => 0,
+        Seat::Bb => 1,
+        Seat::Btn => 2,
+    }
+}
+
+/// 둘이 남았을 때 `own`이 얻는 몫.
+fn two_way(end: &TableEnd, own: (Seat, usize), rival: (Seat, usize)) -> f64 {
+    let class = |index| HandClass::from_index(index).unwrap();
+    let equity = all_in_matchup(class(own.1), class(rival.1)).equity();
+    let (mine, theirs) = if end.all_in {
+        (equity, 1.0 - equity)
+    } else if acts(own.0) < acts(rival.0) {
+        (FACTOR * equity, 1.0 - equity)
+    } else {
+        (equity, FACTOR * (1.0 - equity))
+    };
+    mine / (mine + theirs)
+}
+
+/// 셋이 남았을 때 첫 번째가 얻는 몫.
+fn three_way(end: &TableEnd, hands: [(Seat, usize); 3]) -> f64 {
+    let part = |own: usize| {
+        let [a, b] = [(own + 1) % 3, (own + 2) % 3];
+        let last = hands[own].0 == Seat::Btn;
+        let weight = if end.all_in || last {
+            1.0
+        } else {
+            THREE_WAY_FACTOR
+        };
+        weight * odd_share(hands[own].1, hands[a].1, hands[b].1)
+    };
+    part(0) / (part(0) + part(1) + part(2))
+}
+
+/// 자기 클래스가 정해졌을 때 두 상대가 그 클래스들을 들 확률. 콤보를 하나하나 센다.
+fn deals(overlap: RivalOverlap) -> Vec<Vec<Vec<f64>>> {
+    let one = |own: HandClass, rival: HandClass| {
+        let combos = own.combo_count() as f64 * 1_225.0;
+        f64::from(all_in_matchup(own, rival).combo_pairs) / combos
+    };
+    let classes: Vec<HandClass> = HandClass::all().collect();
+    let cards = |combo: Combo| -> CardSet { combo.cards().into_iter().collect() };
+    classes
+        .par_iter()
+        .map(|&own| {
+            let mut table = vec![vec![0.0; CLASSES]; CLASSES];
+            if overlap == RivalOverlap::Ignored {
+                for (row, &a) in table.iter_mut().zip(&classes) {
+                    for (cell, &b) in row.iter_mut().zip(&classes) {
+                        *cell = one(own, a) * one(own, b);
+                    }
+                }
+                return table;
+            }
+            let mine = cards(own.combos().last().unwrap());
+            for first in (0..Combo::COUNT).filter_map(Combo::from_index) {
+                if first.overlaps(mine) {
+                    continue;
+                }
+                for second in (0..Combo::COUNT).filter_map(Combo::from_index) {
+                    if !second.overlaps(mine) && !second.overlaps(cards(first)) {
+                        let [a, b] = [first, second].map(|combo| HandClass::from(combo).index());
+                        table[a][b] += 1.0 / (1_225.0 * 1_128.0);
+                    }
+                }
+            }
+            table
+        })
+        .collect()
+}
+
+#[test]
+fn values_match_a_sum_over_every_class_triple() {
+    let equities = odd_equities();
+    let actions = PreflopActions::default();
+    for overlap in [RivalOverlap::Excluded, RivalOverlap::Ignored] {
+        let model = ThreeSeatModel {
+            oop_factor: FACTOR,
+            three_way_factor: THREE_WAY_FACTOR,
+            overlap,
+        };
+        let game = TableGame::three(15.0, &actions, &model, &equities).unwrap();
+        let config = TableSolveConfig {
+            target_gain_bb: 0.0,
+            max_iterations: 3,
+        };
+        let solution = game.solve(&config).unwrap();
+        let deals = deals(overlap);
+        let mut expected = [0.0; 3];
+        for end in game.ends() {
+            let plays = plays(&game, &solution.strategy, end);
+            for (hero, expected) in expected.iter_mut().enumerate() {
+                *expected += sum_over_triples(game.seats(), end, &plays, hero, &deals);
+            }
+        }
+        for (ours, expected) in solution.values.average_evs.iter().zip(expected) {
+            assert!((ours - expected).abs() < 1e-5, "{ours} {expected}");
+        }
+    }
+}
+
+/// 자리마다, 클래스마다 `end`에 이르는 행동만 할 확률.
+fn plays(game: &TableGame, strategy: &PreflopStrategy, end: &TableEnd) -> Vec<Vec<f64>> {
+    let mut plays = vec![vec![1.0; CLASSES]; 3];
+    let steps: Vec<&str> = end.path.split('/').collect();
+    for (step, name) in steps.iter().enumerate() {
+        let path = steps[..step].join("/");
+        let at = game
+            .decisions()
+            .iter()
+            .position(|d| d.path == path)
+            .unwrap();
+        let taken = &game.decisions()[at];
+        let action = taken.actions.iter().position(|a| a.to_string() == *name);
+        let seat = game
+            .seats()
+            .iter()
+            .position(|&seat| seat == taken.seat)
+            .unwrap();
+        for (play, frequency) in plays[seat]
+            .iter_mut()
+            .zip(&strategy.frequencies[at][action.unwrap()])
+        {
+            *play *= frequency;
+        }
+    }
+    plays
+}
+
+/// `hero`의 손익 가운데 `end`에서 끝나는 몫.
+fn sum_over_triples(
+    seats: &[Seat],
+    end: &TableEnd,
+    plays: &[Vec<f64>],
+    hero: usize,
+    deals: &[Vec<Vec<f64>>],
+) -> f64 {
+    let pot: f64 = end.put.iter().sum();
+    let put = end.put[hero];
+    let [first, second] = [(hero + 1) % 3, (hero + 2) % 3];
+    let stays = |index: usize| end.left.contains(&seats[index]);
+    (0..CLASSES)
+        .into_par_iter()
+        .map(|own| {
+            let mine = (seats[hero], own);
+            let versus = |rival: usize| -> Vec<f64> {
+                (0..CLASSES)
+                    .map(|class| two_way(end, mine, (seats[rival], class)))
+                    .collect()
+            };
+            let (one, other) = (versus(first), versus(second));
+            let mut total = 0.0;
+            for a in 0..CLASSES {
+                for b in 0..CLASSES {
+                    let share = match (stays(hero), stays(first), stays(second)) {
+                        (false, ..) => 0.0,
+                        (true, false, false) => 1.0,
+                        (true, true, false) => one[a],
+                        (true, false, true) => other[b],
+                        (true, true, true) => {
+                            three_way(end, [mine, (seats[first], a), (seats[second], b)])
+                        }
+                    };
+                    total +=
+                        deals[own][a][b] * plays[first][a] * plays[second][b] * (pot * share - put);
+                }
+            }
+            let dealt = HandClass::from_index(own).unwrap().combo_count() as f64 / 1_326.0;
+            dealt * plays[hero][own] * total
+        })
+        .sum()
+}

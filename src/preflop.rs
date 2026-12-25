@@ -29,9 +29,9 @@ const CLASSES: usize = HandClass::COUNT;
 const FREQUENCY_SUM_TOLERANCE: f64 = 1e-9;
 
 /// 핸드 클래스마다 값 하나. 순서는 [`HandClass::index`]다.
-type PerClass = [f64; CLASSES];
+pub(crate) type PerClass = [f64; CLASSES];
 /// 상대의 클래스, 자기 클래스 순의 행렬. 상대의 레인지로 가중합하기 좋은 순서다.
-type Matrix = Vec<PerClass>;
+pub(crate) type Matrix = Vec<PerClass>;
 
 /// 프리플랍의 두 플레이어. 플랍 이후에는 BB가 OOP, SB가 IP다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +130,27 @@ impl PreflopActions {
             versus_open_raise: none,
             versus_three_bet: none,
         }
+    }
+
+    /// 시작 스택과 레이즈 크기가 쓸 수 있는 값인지 확인한다.
+    pub(crate) fn check(&self, starting_stack: f64) -> Result<(), PreflopError> {
+        if !(BIG_BLIND..=MAX_STARTING_STACK).contains(&starting_stack) {
+            return Err(PreflopError::InvalidStartingStack(starting_stack));
+        }
+        // 3벳은 첫 레이즈가 없으면 쓰이지 않는다.
+        let three_bet = self.open_raise.and(self.three_bet);
+        for (size, current_bet) in [
+            (self.open_raise, BIG_BLIND),
+            (self.limp_raise, BIG_BLIND),
+            (three_bet, self.open_raise.unwrap_or(BIG_BLIND)),
+        ] {
+            if let Some(size) = size
+                && (size.is_nan() || size <= current_bet)
+            {
+                return Err(PreflopError::InvalidRaiseSize { size, current_bet });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -508,23 +529,7 @@ impl PreflopGame {
     pub const DEFAULT_OOP_FACTOR: f64 = 0.85;
 
     pub fn new(starting_stack: f64, actions: &PreflopActions) -> Result<PreflopGame, PreflopError> {
-        if !(BIG_BLIND..=MAX_STARTING_STACK).contains(&starting_stack) {
-            return Err(PreflopError::InvalidStartingStack(starting_stack));
-        }
-        // 3벳은 첫 레이즈가 없으면 쓰이지 않는다.
-        let three_bet = actions.open_raise.and(actions.three_bet);
-        for (size, current_bet) in [
-            (actions.open_raise, BIG_BLIND),
-            (actions.limp_raise, BIG_BLIND),
-            (three_bet, actions.open_raise.unwrap_or(BIG_BLIND)),
-        ] {
-            if let Some(size) = size
-                && (size.is_nan() || size <= current_bet)
-            {
-                return Err(PreflopError::InvalidRaiseSize { size, current_bet });
-            }
-        }
-
+        actions.check(starting_stack)?;
         let mut pairs = vec![[0.0; CLASSES]; CLASSES];
         let mut all_in = vec![[0.0; CLASSES]; CLASSES];
         for own in HandClass::all() {
@@ -918,13 +923,13 @@ struct Side<'a> {
 }
 
 /// 결정 하나의 누적값. 행동, 클래스 순이다.
-struct Totals {
-    regrets: Vec<PerClass>,
-    strategy: Vec<PerClass>,
+pub(crate) struct Totals {
+    pub(crate) regrets: Vec<PerClass>,
+    pub(crate) strategy: Vec<PerClass>,
 }
 
 impl Totals {
-    fn new(actions: usize) -> Totals {
+    pub(crate) fn new(actions: usize) -> Totals {
         Totals {
             regrets: vec![[0.0; CLASSES]; actions],
             strategy: vec![[0.0; CLASSES]; actions],
@@ -1085,7 +1090,7 @@ impl Side<'_> {
 }
 
 /// 클래스마다 행동의 양수 값에 비례하는 빈도. 양수가 없으면 균등하게 나눈다.
-fn proportions(values: &[PerClass]) -> Vec<PerClass> {
+pub(crate) fn proportions(values: &[PerClass]) -> Vec<PerClass> {
     let mut totals = [0.0; CLASSES];
     for action in values {
         for (total, value) in totals.iter_mut().zip(action) {
@@ -1172,7 +1177,7 @@ fn toward(from: &PreflopStrategy, to: &PreflopStrategy, step: f64) -> PreflopStr
 }
 
 /// `matrix`의 행을 상대의 도달 확률로 가중해 더한다.
-fn weigh(matrix: &Matrix, opponent_reach: &PerClass) -> PerClass {
+pub(crate) fn weigh(matrix: &Matrix, opponent_reach: &PerClass) -> PerClass {
     let mut out = [0.0; CLASSES];
     for (row, &reach) in matrix.iter().zip(opponent_reach) {
         // 풀이 중의 전략은 빈도가 0인 클래스가 많아, 건너뛰면 시간이 크게 준다.
@@ -1186,16 +1191,16 @@ fn weigh(matrix: &Matrix, opponent_reach: &PerClass) -> PerClass {
     out
 }
 
-fn product(a: &PerClass, b: &PerClass) -> PerClass {
+pub(crate) fn product(a: &PerClass, b: &PerClass) -> PerClass {
     std::array::from_fn(|class| a[class] * b[class])
 }
 
-fn add(out: &mut PerClass, values: &PerClass) {
+pub(crate) fn add(out: &mut PerClass, values: &PerClass) {
     for (out, value) in out.iter_mut().zip(values) {
         *out += value;
     }
 }
 
-fn sum(values: &PerClass) -> f64 {
+pub(crate) fn sum(values: &PerClass) -> f64 {
     values.iter().sum()
 }
