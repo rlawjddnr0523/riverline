@@ -102,22 +102,15 @@ impl TableGame {
     }
 
     /// `hero`가 `rivals`와 남아 끝났을 때 팟에서 얻는 몫. `classes`는 자리마다의 핸드 클래스다.
-    fn share(&self, all_in: bool, hero: Index, rivals: &[Index], classes: &[usize]) -> f64 {
+    fn share(&self, end: usize, hero: Index, rivals: &[Index], classes: &[usize]) -> f64 {
         let own = classes[hero];
         let order = |index: Index| flop_order(self.seats, self.seats[index]);
         match *rivals {
             [] => 1.0,
-            [rival] => {
-                let shares = if all_in {
-                    &self.shares.all_in
-                } else {
-                    &self.shares.flop[usize::from(order(hero) > order(rival))]
-                };
-                shares[classes[rival]][own]
-            }
+            [rival] => self.versus_shares(end, hero, rival)[classes[rival]][own],
             [first, second] => {
                 let three = self.shares.three.as_ref().expect("셋이 앉았다");
-                let shares = if all_in {
+                let shares = if self.ends[end].all_in {
                     &three.all_in
                 } else {
                     let last = if order(hero) > order(first).max(order(second)) {
@@ -329,10 +322,9 @@ impl<'a> Trial<'a> {
             rivals[count] = index;
             count += 1;
         }
-        let all_in = self.game.ends[end].all_in;
         let share = self
             .game
-            .share(all_in, hand.hero, &rivals[..count], hand.classes);
+            .share(end, hand.hero, &rivals[..count], hand.classes);
         finish.pot * share - put
     }
 

@@ -407,6 +407,12 @@ pub enum PreflopError {
     InvalidOopFactor(f64),
     /// 앉은 사람 수가 3~9명이 아니다.
     InvalidPlayers(usize),
+    /// 테이블 게임의 플랍 가치표에 유한하지 않은 값이 있다.
+    InvalidTableFlopValue {
+        path: String,
+        ip: HandClass,
+        oop: HandClass,
+    },
     InvalidTargetExploitability(f64),
     ZeroMaxIterations,
     /// 다듬는 정도가 0보다 큰 유한한 수가 아니다.
@@ -446,6 +452,10 @@ impl fmt::Display for PreflopError {
             PreflopError::InvalidPlayers(value) => {
                 write!(f, "앉은 사람 수는 3~9명이어야 합니다: {value}")
             }
+            PreflopError::InvalidTableFlopValue { path, ip, oop } => write!(
+                f,
+                "{path} 플랍의 가치표에 유한하지 않은 값이 있습니다: IP {ip}, OOP {oop}"
+            ),
             PreflopError::InvalidOopFactor(value) => {
                 write!(f, "OOP 보정값은 0보다 큰 유한한 수여야 합니다: {value}")
             }
@@ -1117,31 +1127,34 @@ pub(crate) fn proportions(values: &[PerClass]) -> Vec<PerClass> {
         .collect()
 }
 
-/// 결정마다 행동의 빈도를 `exp(EV / temperature)`에 비례하게 한 전략.
+/// 결정마다 [`smoothed_frequencies`]로 정한 전략.
 fn smoothed_reply(values: &PreflopValues, temperature: f64) -> PreflopStrategy {
-    let of_decision = |decision: &DecisionValues| {
-        let evs = &decision.action_evs;
-        let mut frequencies = vec![[0.0; CLASSES]; evs.len()];
-        for class in 0..CLASSES {
-            let ev = |action: &[Option<f64>; CLASSES]| {
-                action[class].expect("모든 행동의 빈도가 0보다 커 모든 결정에 이른다")
-            };
-            let best = evs.iter().map(ev).fold(f64::NEG_INFINITY, f64::max);
-            let weight = |action| {
-                ((ev(action) - best) / temperature)
-                    .exp()
-                    .max(SMOOTHED_FLOOR)
-            };
-            let total: f64 = evs.iter().map(weight).sum();
-            for (frequencies, action) in frequencies.iter_mut().zip(evs) {
-                frequencies[class] = weight(action) / total;
-            }
-        }
-        frequencies
-    };
+    let of_decision = |decision| smoothed_frequencies(decision, temperature, SMOOTHED_FLOOR);
     PreflopStrategy {
         frequencies: values.decisions.iter().map(of_decision).collect(),
     }
+}
+
+/// 행동마다 `exp(EV / temperature)`에 비례하는 빈도. 가장 드문 행동도 `floor`쯤은 한다.
+pub(crate) fn smoothed_frequencies(
+    decision: &DecisionValues,
+    temperature: f64,
+    floor: f64,
+) -> Vec<PerClass> {
+    let evs = &decision.action_evs;
+    let mut frequencies = vec![[0.0; CLASSES]; evs.len()];
+    for class in 0..CLASSES {
+        let ev = |action: &[Option<f64>; CLASSES]| {
+            action[class].expect("모든 행동의 빈도가 0보다 커 모든 결정에 이른다")
+        };
+        let best = evs.iter().map(ev).fold(f64::NEG_INFINITY, f64::max);
+        let weight = |action| ((ev(action) - best) / temperature).exp().max(floor);
+        let total: f64 = evs.iter().map(weight).sum();
+        for (frequencies, action) in frequencies.iter_mut().zip(evs) {
+            frequencies[class] = weight(action) / total;
+        }
+    }
+    frequencies
 }
 
 /// 결정마다 거기 이른 핸드들의 빈도가 `a`와 `b`에서 평균 얼마나 다른지 재어, 가장 큰 것.

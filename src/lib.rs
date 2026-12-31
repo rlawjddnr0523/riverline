@@ -27,6 +27,7 @@ mod solution;
 mod spot;
 mod symmetry;
 mod table_game;
+mod table_iteration;
 mod tables;
 mod three_way;
 mod tree;
@@ -43,7 +44,7 @@ pub use flop_search::{
 };
 pub use flop_store::{FlopResult, FlopStoreError};
 pub use flop_values::{
-    DEFAULT_MIN_WEIGHT, FLOP_VALUE_MEMORY_LIMIT, FlopValueError, flop_value_spot,
+    DEFAULT_MIN_WEIGHT, FLOP_VALUE_MEMORY_LIMIT, FlopValueError, flop_value_spot, table_flop_spot,
 };
 pub use hand_class::{HandClass, ParseHandClassError};
 pub use iteration::{
@@ -70,8 +71,13 @@ pub use solution::{
 };
 pub use spot::{Player, SpotConfig, SpotError};
 pub use table_game::{
-    Estimate, Leak, RivalOverlap, Seat, SeatTrial, TableDecision, TableEnd, TableGame, TableModel,
-    TableSolution, TableSolveConfig, TableTrialConfig, TableValues,
+    Estimate, Leak, RivalOverlap, Seat, SeatTrial, TableDecision, TableEnd, TableFlop,
+    TableFlopReach, TableGame, TableModel, TableSolution, TableSolveConfig, TableStart,
+    TableTrialConfig, TableValues,
+};
+pub use table_iteration::{
+    TableCheckReport, TableIterationConfig, TableIterationEvent, TableIterationReport,
+    TableRoundReport, iterate_table,
 };
 pub use three_way::{ThreeWayEquities, ThreeWayMatchup};
 pub use tree::{Action, BetSize, BetTree};

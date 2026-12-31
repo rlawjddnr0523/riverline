@@ -27,8 +27,8 @@ use crate::flop_store::{self, FlopResult, FlopStoreError};
 use crate::flop_values::{DEFAULT_MIN_WEIGHT, FlopValueError, flop_value_spot};
 use crate::hand_class::HandClass;
 use crate::preflop::{
-    FlopEntry, FlopReach, FlopValueTable, FlopValues, PreflopActions, PreflopError, PreflopFlop,
-    PreflopGame, PreflopSolution, PreflopValues,
+    DecisionValues, FlopEntry, FlopReach, FlopValueTable, FlopValues, PreflopActions, PreflopError,
+    PreflopFlop, PreflopGame, PreflopSolution, PreflopValues,
 };
 use crate::push_fold::STARTING_POT;
 use crate::representative_flops::{FlopList, RepresentativeFlop, representative_flops};
@@ -223,6 +223,8 @@ pub enum IterationError {
     InvalidFlopTarget(f64),
     InvalidRoughFactor(f64),
     InvalidMaxEvChange(f64),
+    /// 플랍을 풀지 말지 정하는 비율이 0~1이 아니다.
+    InvalidShare(f64),
 }
 
 impl fmt::Display for IterationError {
@@ -243,6 +245,10 @@ impl fmt::Display for IterationError {
             IterationError::InvalidMaxEvChange(value) => {
                 write!(f, "멈추는 평균 EV 변화는 0 이상이어야 합니다: {value}")
             }
+            IterationError::InvalidShare(value) => write!(
+                f,
+                "드문 플랍의 확률과 레인지가 움직인 몫은 0~1이어야 합니다: {value}"
+            ),
         }
     }
 }
@@ -279,8 +285,13 @@ impl From<FlopStoreError> for IterationError {
 /// 거의 하지 않는 행동도 똑같이 센다. 그 행동의 EV가 아직 흔들리면 다음 바퀴에 고르는 행동이 바뀔 수
 /// 있기 때문이다. 어느 한쪽에서 EV를 알 수 없는 클래스는 뺀다.
 pub fn average_ev_change(before: &PreflopValues, after: &PreflopValues) -> f64 {
+    decisions_ev_change(&before.decisions, &after.decisions)
+}
+
+/// [`average_ev_change`]를 사람 수와 상관없이 결정들로 구한 것.
+pub(crate) fn decisions_ev_change(before: &[DecisionValues], after: &[DecisionValues]) -> f64 {
     let (mut sum, mut total) = (0.0, 0.0);
-    for (before, after) in before.decisions.iter().zip(&after.decisions) {
+    for (before, after) in before.iter().zip(after) {
         for class in 0..HandClass::COUNT {
             let changes: Option<f64> = before
                 .action_evs
@@ -345,7 +356,7 @@ pub fn iteration_work(config: &IterationConfig) -> Result<Vec<IterationWork>, It
         };
         Ok(IterationWork {
             flop: start.clone(),
-            target: config.target(start),
+            target: config.target(start.pot),
             round_bytes: sum(&config.flops)?,
             check_bytes: sum(&config.check_flops)?,
             largest_bytes,
@@ -459,7 +470,7 @@ fn blend(game: &PreflopGame, old: &FlopValues, new: &FlopValues, weight: f64) ->
 }
 
 impl IterationConfig {
-    fn check(&self) -> Result<(), IterationError> {
+    pub(crate) fn check(&self) -> Result<(), IterationError> {
         if self.flops.is_empty() {
             return Err(IterationError::NoFlops);
         }
@@ -480,8 +491,23 @@ impl IterationConfig {
         Ok(())
     }
 
-    fn target(&self, start: &PreflopFlop) -> f64 {
-        self.flop_target.min(self.flop_target_bb / start.pot)
+    /// 시작 팟이 `pot`인 플랍을 정밀하게 풀 때의 목표. 시작 팟 대비 비율이다.
+    fn target(&self, pot: f64) -> f64 {
+        self.flop_target.min(self.flop_target_bb / pot)
+    }
+
+    /// 스팟 `spot`에 `batch`의 목표와 멈추는 조건을 넣는다.
+    pub(crate) fn finish_spot(&self, batch: FlopBatch, spot: SpotConfig) -> SpotConfig {
+        let looser = match batch {
+            FlopBatch::Rough(_) => self.rough_factor,
+            FlopBatch::Round(_) | FlopBatch::Check => 1.0,
+        };
+        SpotConfig {
+            target_exploitability: self.target(spot.starting_pot) * looser,
+            max_iterations: self.flop_max_iterations,
+            threads: self.threads,
+            ..spot
+        }
     }
 
     fn spot(
@@ -492,17 +518,137 @@ impl IterationConfig {
         bb: &[f64; HandClass::COUNT],
         flop: &RepresentativeFlop,
     ) -> Result<SpotConfig, FlopValueError> {
-        let looser = match batch {
-            FlopBatch::Rough(_) => self.rough_factor,
-            FlopBatch::Round(_) | FlopBatch::Check => 1.0,
-        };
-        Ok(SpotConfig {
-            target_exploitability: self.target(start) * looser,
-            max_iterations: self.flop_max_iterations,
-            threads: self.threads,
-            ..flop_value_spot(start, sb, bb, flop.cards, self.min_weight)?
+        let spot = flop_value_spot(start, sb, bb, flop.cards, self.min_weight)?;
+        Ok(self.finish_spot(batch, spot))
+    }
+}
+
+/// 플랍에 이르는 길 하나.
+pub(crate) struct Place<'a> {
+    pub path: &'a str,
+    /// 저장하는 파일의 이름에 쓴다.
+    pub name: String,
+}
+
+/// 풀 플랍 하나.
+pub(crate) struct FlopJob<'a> {
+    /// [`Place`]의 번호.
+    pub place: usize,
+    pub flop: &'a RepresentativeFlop,
+    pub spot: SpotConfig,
+    memory_bytes: u64,
+}
+
+impl<'a> FlopJob<'a> {
+    pub fn new(
+        place: usize,
+        flop: &'a RepresentativeFlop,
+        spot: SpotConfig,
+    ) -> Result<FlopJob<'a>, FlopValueError> {
+        let memory_bytes = memory_bytes(&spot)?;
+        Ok(FlopJob {
+            place,
+            flop,
+            spot,
+            memory_bytes,
         })
     }
+}
+
+/// 묶음에서 플랍 하나를 끝낸 것.
+pub(crate) struct FlopDone<'a> {
+    done: usize,
+    total: usize,
+    path: &'a str,
+    job: &'a FlopJob<'a>,
+    loaded: bool,
+    result: &'a FlopResult,
+    remaining: &'a [(&'a str, u64)],
+}
+
+impl<'a> FlopDone<'a> {
+    pub fn event(&self, batch: FlopBatch) -> IterationEvent<'a> {
+        IterationEvent::FlopDone {
+            batch,
+            done: self.done,
+            total: self.total,
+            path: self.path,
+            flop: self.job.flop,
+            loaded: self.loaded,
+            exploitability: self.result.exploitability,
+            iterations: self.result.iterations,
+            seconds: self.result.seconds,
+            memory_bytes: self.job.memory_bytes,
+            remaining: self.remaining,
+        }
+    }
+}
+
+type SolveFlop<'a> = dyn FnMut(&SpotConfig) -> Result<FlopResult, FlopValueError> + 'a;
+
+/// `jobs`를 모두 풀거나 `folder`에서 읽는다. 결과의 순서는 `jobs`와 같다.
+pub(crate) fn solve_jobs(
+    jobs: &[FlopJob],
+    places: &[Place],
+    folder: &Path,
+    solve_flop: &mut SolveFlop,
+    observe: &mut dyn FnMut(FlopDone),
+) -> Result<Vec<FlopResult>, IterationError> {
+    // 메모리가 많이 드는 것부터 푼다. 모자라면 여러 시간 뒤가 아니라 처음에 드러난다.
+    let mut order: Vec<usize> = (0..jobs.len()).collect();
+    order.sort_by_key(|&job| std::cmp::Reverse(jobs[job].memory_bytes));
+    let mut remaining: Vec<(&str, u64)> = places.iter().map(|place| (place.path, 0)).collect();
+    for job in jobs {
+        remaining[job.place].1 += job.memory_bytes;
+    }
+    let mut results: Vec<Option<FlopResult>> = vec![None; jobs.len()];
+    for (done, index) in order.into_iter().enumerate() {
+        let job = &jobs[index];
+        let place = &places[job.place];
+        let cards: String = job.flop.cards.iter().map(ToString::to_string).collect();
+        let path = folder.join(format!("{}-{cards}.values", place.name));
+        let saved = flop_store::load(&path, &job.spot)?;
+        let loaded = saved.is_some();
+        let result = match saved {
+            Some(result) => result,
+            None => {
+                let result = solve_flop(&job.spot)?;
+                flop_store::save(&path, &job.spot, &result)?;
+                result
+            }
+        };
+        remaining[job.place].1 -= job.memory_bytes;
+        observe(FlopDone {
+            done: done + 1,
+            total: jobs.len(),
+            path: place.path,
+            job,
+            loaded,
+            result: &result,
+            remaining: &remaining,
+        });
+        results[index] = Some(result);
+    }
+    let results = results.into_iter();
+    Ok(results.map(|result| result.expect("모두 풀었다")).collect())
+}
+
+/// 최대 반복 횟수에 걸려 목표까지 풀지 못한 것.
+pub(crate) fn missed(
+    jobs: &[FlopJob],
+    places: &[Place],
+    results: &[FlopResult],
+) -> Vec<MissedFlop> {
+    jobs.iter()
+        .zip(results)
+        .filter(|(job, result)| result.exploitability > job.spot.target_exploitability)
+        .map(|(job, result)| MissedFlop {
+            path: places[job.place].path.to_string(),
+            flop: *job.flop,
+            target: job.spot.target_exploitability,
+            exploitability: result.exploitability,
+        })
+        .collect()
 }
 
 /// 되풀이하는 동안 바뀌지 않는 것.
@@ -510,7 +656,7 @@ struct Run<'a> {
     config: &'a IterationConfig,
     game: &'a PreflopGame,
     folder: &'a Path,
-    solve_flop: &'a mut dyn FnMut(&SpotConfig) -> Result<FlopResult, FlopValueError>,
+    solve_flop: &'a mut SolveFlop<'a>,
     observe: &'a mut dyn FnMut(IterationEvent),
 }
 
@@ -528,53 +674,20 @@ impl Run<'_> {
         for (at, (start, reach)) in starts.iter().zip(reaches).enumerate() {
             for flop in list {
                 let spot = self.config.spot(batch, start, &reach.sb, &reach.bb, flop)?;
-                jobs.push((at, flop, memory_bytes(&spot)?, spot));
+                jobs.push(FlopJob::new(at, flop, spot)?);
             }
         }
-
-        // 메모리가 많이 드는 것부터 푼다. 모자라면 여러 시간 뒤가 아니라 처음에 드러난다.
-        let mut order: Vec<usize> = (0..jobs.len()).collect();
-        order.sort_by_key(|&job| std::cmp::Reverse(jobs[job].2));
-        let mut remaining: Vec<(&str, u64)> = starts
+        let places: Vec<Place> = starts
             .iter()
-            .map(|start| (start.path.as_str(), 0))
-            .collect();
-        for (at, _, memory_bytes, _) in &jobs {
-            remaining[*at].1 += memory_bytes;
-        }
-        let mut results: Vec<Option<FlopResult>> = vec![None; jobs.len()];
-        for (done, job) in order.into_iter().enumerate() {
-            let (at, flop, memory_bytes, spot) = &jobs[job];
-            let start = &starts[*at];
-            let cards: String = flop.cards.iter().map(ToString::to_string).collect();
-            let name = format!("{}-{cards}.values", name_of(start.entry));
-            let path = self.folder.join(batch.to_string()).join(name);
-            let saved = flop_store::load(&path, spot)?;
-            let loaded = saved.is_some();
-            let result = match saved {
-                Some(result) => result,
-                None => {
-                    let result = (self.solve_flop)(spot)?;
-                    flop_store::save(&path, spot, &result)?;
-                    result
-                }
-            };
-            remaining[*at].1 -= memory_bytes;
-            (self.observe)(IterationEvent::FlopDone {
-                batch,
-                done: done + 1,
-                total: jobs.len(),
+            .map(|start| Place {
                 path: &start.path,
-                flop,
-                loaded,
-                exploitability: result.exploitability,
-                iterations: result.iterations,
-                seconds: result.seconds,
-                memory_bytes: *memory_bytes,
-                remaining: &remaining,
-            });
-            results[job] = Some(result);
-        }
+                name: name_of(start.entry).to_string(),
+            })
+            .collect();
+        let folder = self.folder.join(batch.to_string());
+        let results = solve_jobs(&jobs, &places, &folder, self.solve_flop, &mut |solved| {
+            (self.observe)(solved.event(batch));
+        })?;
 
         let mut report = FlopBatchReport {
             seconds: 0.0,
@@ -583,22 +696,13 @@ impl Run<'_> {
                 .zip(reaches)
                 .filter_map(|(start, reach)| self.rare(start, reach))
                 .collect(),
-            missed: Vec::new(),
+            missed: missed(&jobs, &places, &results),
         };
         // 모으는 순서는 푼 순서와 상관없이 목록의 순서다.
         let mut weighted: Vec<Vec<_>> = vec![Vec::new(); starts.len()];
-        for ((at, flop, _, spot), result) in jobs.iter().zip(results) {
-            let result = result.expect("모두 풀었다");
+        for (job, result) in jobs.iter().zip(results) {
             report.seconds += result.seconds;
-            if result.exploitability > spot.target_exploitability {
-                report.missed.push(MissedFlop {
-                    path: starts[*at].path.clone(),
-                    flop: **flop,
-                    target: spot.target_exploitability,
-                    exploitability: result.exploitability,
-                });
-            }
-            weighted[*at].push((flop.weight, result.values));
+            weighted[job.place].push((job.flop.weight, result.values));
         }
         let mut values = FlopValues::new();
         for (start, flops) in starts.iter().zip(&weighted) {

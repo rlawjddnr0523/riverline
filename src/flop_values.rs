@@ -15,6 +15,7 @@ use crate::preflop::{FlopEntry, FlopValueTable, PreflopFlop, PreflopPlayer};
 use crate::range::Range;
 use crate::solution::estimate;
 use crate::spot::{Player, SpotConfig, SpotError};
+use crate::table_game::{TableFlop, TableFlopReach};
 use crate::tree::{BetSize, BetTree};
 
 /// [`flop_value_spot`]으로 만든 스팟 하나에 허용하는 예상 메모리(바이트). 모든 콤보를 넣으면
@@ -75,11 +76,9 @@ pub fn flop_value_spot(
                 });
             }
         }
-        Ok(Range::from_classes(|class| {
-            frequencies[class.index()].max(min_weight) as f32
-        }))
+        Ok(full_range(frequencies, min_weight))
     };
-    let config = SpotConfig {
+    within_memory(SpotConfig {
         board: flop.to_vec(),
         oop_range: range(PreflopPlayer::Bb, bb)?,
         ip_range: range(PreflopPlayer::Sb, sb)?,
@@ -92,7 +91,39 @@ pub fn flop_value_spot(
         },
         bet_tree: BetTree::reduced(),
         ..SpotConfig::default()
-    };
+    })
+}
+
+/// [`flop_value_spot`]과 같은 스팟을, 여러 명이 앉은 테이블에서 둘이 플랍을 보는 곳으로 만든다.
+///
+/// 폴드한 사람이 낸 칩은 팟에 들어간다. 폴드한 사람이 어떤 카드를 들었을지는 보지 않는다.
+pub fn table_flop_spot(
+    start: &TableFlop,
+    reach: &TableFlopReach,
+    flop: [Card; 3],
+    min_weight: f64,
+) -> Result<SpotConfig, FlopValueError> {
+    if !(min_weight as f32 > 0.0 && min_weight <= 1.0) {
+        return Err(FlopValueError::InvalidMinWeight(min_weight));
+    }
+    within_memory(SpotConfig {
+        board: flop.to_vec(),
+        oop_range: full_range(&reach.oop, min_weight),
+        ip_range: full_range(&reach.ip, min_weight),
+        starting_pot: start.pot,
+        effective_stack: start.effective_stack,
+        previous_aggressor: start.aggressor,
+        bet_tree: BetTree::reduced(),
+        ..SpotConfig::default()
+    })
+}
+
+/// 모든 콤보를 적어도 `min_weight`로 넣은 레인지.
+fn full_range(frequencies: &[f64; HandClass::COUNT], min_weight: f64) -> Range {
+    Range::from_classes(|class| frequencies[class.index()].max(min_weight) as f32)
+}
+
+fn within_memory(config: SpotConfig) -> Result<SpotConfig, FlopValueError> {
     let memory_bytes = estimate(&config)
         .map_err(FlopValueError::Spot)?
         .memory_bytes;
