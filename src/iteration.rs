@@ -319,7 +319,7 @@ pub fn solve_flop(spot: &SpotConfig) -> Result<FlopResult, FlopValueError> {
 }
 
 /// [`solve_flop`]과 같지만 리버를 그래픽카드에서 계산한다. 가치는 다 푼 전략으로 CPU에서 구한다.
-#[cfg(all(windows, feature = "gpu"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
 pub fn solve_flop_on_gpu(spot: &SpotConfig) -> Result<FlopResult, FlopValueError> {
     use crate::gpu::{GpuError, Tuning, solve_on_gpu};
 

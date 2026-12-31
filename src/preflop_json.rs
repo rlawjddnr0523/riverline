@@ -31,7 +31,7 @@ const SECONDS_PER_GIB_ON_GPU: f64 = 4.0;
 /// (2026-12-25).
 const ROUGH_ROUND_SHARE: f64 = 0.4;
 
-#[cfg(not(all(windows, feature = "gpu")))]
+#[cfg(not(all(any(windows, target_os = "macos"), feature = "gpu")))]
 const NO_GPU: &str = "--gpu를 쓰려면 Windows에서 --features gpu를 붙여 빌드해야 합니다";
 
 /// `--preflop <스택>` 뒤의 옵션.
@@ -139,9 +139,9 @@ fn run_estimate(config: &IterationConfig) -> Result<(), Box<dyn Error>> {
 fn run_iteration(config: &IterationConfig, folder: &Path) -> Result<(), Box<dyn Error>> {
     let solve = match config.flop_solver {
         FlopSolver::Cpu => solve_flop,
-        #[cfg(all(windows, feature = "gpu"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
         FlopSolver::Gpu => gto_solver::solve_flop_on_gpu,
-        #[cfg(not(all(windows, feature = "gpu")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "gpu")))]
         FlopSolver::Gpu => return Err(NO_GPU.into()),
     };
     let mut progress = Progress::default();

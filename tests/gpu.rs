@@ -1,5 +1,5 @@
 //! 그래픽카드의 계산이 CPU와 같은지. 그래픽카드가 있는 Windows에서 `--features gpu`일 때만 돈다.
-#![cfg(all(windows, feature = "gpu"))]
+#![cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
 
 use gto_solver::gpu::{GpuError, Tuning, compare_tables, equities_on_gpu, solve_on_gpu};
 use gto_solver::{

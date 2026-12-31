@@ -9,7 +9,8 @@ use std::ptr::{null, null_mut};
 
 type Object = *mut c_void;
 
-#[link(name = "OpenCL", kind = "raw-dylib")]
+#[cfg_attr(windows, link(name = "OpenCL", kind = "raw-dylib"))]
+#[cfg_attr(target_os = "macos", link(name = "OpenCL", kind = "framework"))]
 unsafe extern "system" {
     fn clGetPlatformIDs(entries: u32, platforms: *mut Object, count: *mut u32) -> i32;
     fn clGetDeviceIDs(

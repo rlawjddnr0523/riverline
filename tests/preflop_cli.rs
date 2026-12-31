@@ -142,7 +142,7 @@ fn the_iteration_can_be_sized_without_solving() {
     assert!(number(&on_gpu["max_seconds"]) < number(&on_cpu["max_seconds"]));
 }
 
-#[cfg(not(all(windows, feature = "gpu")))]
+#[cfg(not(all(any(windows, target_os = "macos"), feature = "gpu")))]
 #[test]
 fn solving_on_the_gpu_needs_the_feature() {
     let folder = std::env::temp_dir().join(format!("riverline-no-gpu-{}", std::process::id()));
