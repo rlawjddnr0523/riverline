@@ -19,6 +19,8 @@
 //! - 넷부터는 자기와 상대 한 명씩의 카드 겹침만 따진다([`RivalOverlap::Ignored`]).
 //! - 올인한 판에는 세 명까지만 남는다. 이미 셋이 올인했으면 다음 사람은 폴드한다.
 
+mod trial;
+
 use std::array;
 use std::collections::VecDeque;
 use std::fmt;
@@ -37,6 +39,8 @@ use crate::preflop::{
 };
 use crate::push_fold::{BIG_BLIND, CHECK_INTERVAL, SMALL_BLIND};
 use crate::three_way::ThreeWayEquities;
+
+pub use trial::{Estimate, Leak, SeatTrial, TableTrialConfig};
 
 const CLASSES: usize = HandClass::COUNT;
 /// 자기 콤보 하나마다 상대가 들 수 있는 콤보의 수.
