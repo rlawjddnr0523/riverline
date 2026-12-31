@@ -204,8 +204,12 @@ fn an_interrupted_run_continues_to_the_same_result() {
 
     // 바퀴마다 새로 푼 플랍만 파일로 남고, 이름이 겹치지 않는다.
     for round in all_rounds(&whole) {
-        let files = folder.files(&round.batch.to_string());
-        assert_eq!(files.len(), 2 * round.solved.len());
+        let name = round.batch.to_string();
+        if round.solved.is_empty() {
+            assert!(!folder.0.join(name).exists());
+        } else {
+            assert_eq!(folder.files(&name).len(), 2 * round.solved.len());
+        }
     }
     let game = config.game(equities()).unwrap();
     let check = whole.check.unwrap();

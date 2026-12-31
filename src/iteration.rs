@@ -285,13 +285,15 @@ impl From<FlopStoreError> for IterationError {
 /// 거의 하지 않는 행동도 똑같이 센다. 그 행동의 EV가 아직 흔들리면 다음 바퀴에 고르는 행동이 바뀔 수
 /// 있기 때문이다. 어느 한쪽에서 EV를 알 수 없는 클래스는 뺀다.
 pub fn average_ev_change(before: &PreflopValues, after: &PreflopValues) -> f64 {
-    decisions_ev_change(&before.decisions, &after.decisions)
+    decisions_ev_change(before.decisions.iter().zip(&after.decisions))
 }
 
-/// [`average_ev_change`]를 사람 수와 상관없이 결정들로 구한 것.
-pub(crate) fn decisions_ev_change(before: &[DecisionValues], after: &[DecisionValues]) -> f64 {
+/// [`average_ev_change`]를 사람 수와 상관없이, 결정마다의 앞뒤 값으로 구한 것.
+pub(crate) fn decisions_ev_change<'a>(
+    decisions: impl Iterator<Item = (&'a DecisionValues, &'a DecisionValues)>,
+) -> f64 {
     let (mut sum, mut total) = (0.0, 0.0);
-    for (before, after) in before.iter().zip(after) {
+    for (before, after) in decisions {
         for class in 0..HandClass::COUNT {
             let changes: Option<f64> = before
                 .action_evs

@@ -235,7 +235,8 @@ pub fn iterate_table(
 
         let start = TableStart::Strategy(solution.strategy.clone());
         let next = game.solve_smoothed(&start, common.temperature)?;
-        let ev_change = decisions_ev_change(&solution.values.decisions, &next.values.decisions);
+        let (before, after) = (&solution.values.decisions, &next.values.decisions);
+        let ev_change = decisions_ev_change(before.iter().zip(after));
         solution = next;
         reaches = game.flop_reaches(&solution.strategy)?;
         let passed = precise && ev_change <= common.max_ev_change;

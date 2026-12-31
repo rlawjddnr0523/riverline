@@ -3,6 +3,7 @@
 use std::array;
 use std::time::Instant;
 
+use crate::iteration::decisions_ev_change;
 use crate::preflop::{
     DecisionValues, PerClass, PreflopError, PreflopStrategy, smoothed_frequencies,
 };
@@ -13,6 +14,11 @@ use super::{CLASSES, TableGame, TableSolution};
 /// 하나에서 그 결정에 이를 확률로 가중해 모두 더한 것이다. 바뀔 행동끼리는 EV가 다듬는 정도쯤만 다르므로,
 /// 0.015bb로 다듬을 때 손익이 틀리는 양은 0.0001bb가 되지 않는다.
 const TOLERANCE_PER_SEAT: f64 = 1e-3;
+/// 갈림이 충분히 줄어도, [`EV_STEPS`]걸음을 더 걷는 동안 행동마다의 EV가 결정마다 평균 이만큼(bb) 넘게
+/// 바뀌면 멈추지 않는다. 만 번에 한 번도 하지 않는 행동은 갈림에 거의 들지 않으므로, 갈림만 보면 그 EV가
+/// 천천히 움직이는 도중에 멈춘다. 그러면 되풀이의 바퀴마다 이어서 움직여, 플랍과 상관없이 EV가 바뀐다.
+const EV_TOLERANCE: f64 = 2e-3;
+const EV_STEPS: u32 = 40;
 const MAX_STEPS: u32 = 2_000;
 /// 두 명일 때보다 작다. 여럿이 한꺼번에 크게 움직이면 서로를 쫓아 돌며 모이지 않는다.
 const FIRST_STEP: f64 = 0.05;
@@ -124,19 +130,29 @@ impl TableGame {
         let mut apart = f64::INFINITY;
         // 결정마다, 마지막으로 옮긴 뒤 지난 걸음. 드물어서 보지 않은 걸음은 다음에 볼 때 한꺼번에 옮긴다.
         let mut behind = vec![0i32; self.decisions.len()];
+        // EV를 견줄 때 쓰는 앞선 값과 그것을 잰 걸음. 갈림이 충분히 줄었을 때부터 잰다.
+        let mut before: Option<(u32, Vec<Option<DecisionValues>>)> = None;
         for iterations in 1..=MAX_STEPS {
             let deep = iterations % DEEP_EVERY == 0;
             let rare = (RARE_PER_GAP * apart).clamp(RARE, COARSEST_RARE);
             let rare = if deep { DEEP * rare } else { rare };
             let (values, reply) = answer(&strategy, rare);
             apart = gap(&values, &strategy, &reply);
-            if deep && apart <= tolerance {
-                return Ok(TableSolution {
-                    values: self.measure(&strategy),
-                    strategy,
-                    iterations,
-                    solve_time: started.elapsed(),
-                });
+            if deep && apart > tolerance {
+                before = None;
+            } else if deep {
+                match &before {
+                    Some((at, _)) if iterations - at < EV_STEPS => {}
+                    Some((_, before)) if ev_change(before, &values) <= EV_TOLERANCE => {
+                        return Ok(TableSolution {
+                            values: self.measure(&strategy),
+                            strategy,
+                            iterations,
+                            solve_time: started.elapsed(),
+                        });
+                    }
+                    _ => before = Some((iterations, values)),
+                }
             }
             if apart < PROGRESS * least {
                 (least, since) = (apart, iterations);
@@ -166,6 +182,12 @@ impl TableGame {
         }
         Err(PreflopError::SmoothingDidNotSettle)
     }
+}
+
+/// 둘 다에서 본 결정들로 구한 [`decisions_ev_change`].
+fn ev_change(before: &[Option<DecisionValues>], after: &[Option<DecisionValues>]) -> f64 {
+    let both = before.iter().zip(after);
+    decisions_ev_change(both.filter_map(|(before, after)| before.as_ref().zip(after.as_ref())))
 }
 
 /// 결정마다 `strategy`에서 `reply`로 바뀌는 몫을, 그 결정에 이를 확률로 가중해 더한 것.
