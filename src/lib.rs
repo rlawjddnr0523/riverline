@@ -14,6 +14,8 @@ mod flop_equity;
 mod flop_search;
 mod flop_store;
 mod flop_values;
+#[cfg(all(windows, feature = "gpu"))]
+pub mod gpu;
 mod hand_class;
 mod iteration;
 mod memory;
@@ -47,10 +49,12 @@ pub use flop_values::{
     DEFAULT_MIN_WEIGHT, FLOP_VALUE_MEMORY_LIMIT, FlopValueError, flop_value_spot, table_flop_spot,
 };
 pub use hand_class::{HandClass, ParseHandClassError};
+#[cfg(all(windows, feature = "gpu"))]
+pub use iteration::solve_flop_on_gpu;
 pub use iteration::{
-    CheckReport, FlopBatch, FlopBatchReport, IterationConfig, IterationError, IterationEvent,
-    IterationReport, IterationWork, MissedFlop, RareFlop, RoundReport, average_ev_change, iterate,
-    iteration_work, solve_flop,
+    CheckReport, FlopBatch, FlopBatchReport, FlopSolver, IterationConfig, IterationError,
+    IterationEvent, IterationReport, IterationWork, MissedFlop, RareFlop, RoundReport,
+    average_ev_change, iterate, iteration_work, solve_flop,
 };
 pub use memory::peak_memory_bytes;
 pub use node_path::check_node_path;

@@ -59,6 +59,7 @@ fn preflop_options(stack: String, args: &[OsString]) -> Option<preflop_json::Opt
         estimate: false,
         flop_target: None,
         max_rounds: None,
+        gpu: false,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -68,12 +69,14 @@ fn preflop_options(stack: String, args: &[OsString]) -> Option<preflop_json::Opt
             "--max-rounds" => options.max_rounds = Some(value()?),
             "--solve-flops" => options.folder = Some(Path::new(args.next()?)),
             "--estimate" => options.estimate = true,
+            "--gpu" => options.gpu = true,
             _ => return None,
         }
     }
-    // 목표와 바퀴 수는 플랍을 풀 때만 뜻이 있다.
+    // 목표와 바퀴 수, 그래픽카드는 플랍을 풀 때만 뜻이 있다.
     let solves_flops = options.folder.is_some() || options.estimate;
-    let only_for_flops = options.flop_target.is_some() || options.max_rounds.is_some();
+    let only_for_flops =
+        options.flop_target.is_some() || options.max_rounds.is_some() || options.gpu;
     (solves_flops || !only_for_flops).then_some(options)
 }
 
@@ -92,7 +95,7 @@ fn usage() -> ExitCode {
     eprintln!("        gto-solver --push-fold <시작 스택(bb)>");
     eprintln!("        gto-solver --preflop <시작 스택(bb)> [--estimate]");
     eprintln!("                   [--solve-flops <저장 폴더>] [--flop-target <비율>]");
-    eprintln!("                   [--max-rounds <바퀴 수>]");
+    eprintln!("                   [--max-rounds <바퀴 수>] [--gpu]");
     ExitCode::from(2)
 }
 

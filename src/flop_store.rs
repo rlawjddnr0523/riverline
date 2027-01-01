@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::class_values::{ClassPairValue, ClassValues};
 use crate::hand_class::HandClass;
+use crate::iteration::FlopSolver;
 use crate::spot::{Player, SpotConfig};
 
 /// 파일의 맨 앞. 형식이나 엔진의 결과가 바뀌면 숫자를 올린다.
@@ -44,7 +45,7 @@ pub enum FlopStoreError {
     },
     /// 파일의 내용이 깨졌거나 이 프로그램의 형식이 아니다.
     Damaged(PathBuf),
-    /// 다른 설정이나 다른 레인지로 푼 결과다.
+    /// 다른 설정이나 다른 레인지, 다른 방법으로 푼 결과다.
     DifferentSpot(PathBuf),
 }
 
@@ -75,7 +76,11 @@ impl fmt::Display for FlopStoreError {
 impl std::error::Error for FlopStoreError {}
 
 /// `path`에 저장된 결과를 읽는다. 파일이 없으면 `None`이다.
-pub(crate) fn load(path: &Path, spot: &SpotConfig) -> Result<Option<FlopResult>, FlopStoreError> {
+pub(crate) fn load(
+    path: &Path,
+    spot: &SpotConfig,
+    solver: FlopSolver,
+) -> Result<Option<FlopResult>, FlopStoreError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -86,7 +91,7 @@ pub(crate) fn load(path: &Path, spot: &SpotConfig) -> Result<Option<FlopResult>,
     };
     let damaged = || FlopStoreError::Damaged(path.to_path_buf());
     let (found, result) = decode(&bytes, spot).ok_or_else(damaged)?;
-    if found != fingerprint(spot) {
+    if found != fingerprint(spot, solver) {
         return Err(FlopStoreError::DifferentSpot(path.to_path_buf()));
     }
     Ok(Some(result))
@@ -96,6 +101,7 @@ pub(crate) fn load(path: &Path, spot: &SpotConfig) -> Result<Option<FlopResult>,
 pub(crate) fn save(
     path: &Path,
     spot: &SpotConfig,
+    solver: FlopSolver,
     result: &FlopResult,
 ) -> Result<(), FlopStoreError> {
     let write = || -> io::Result<()> {
@@ -104,7 +110,7 @@ pub(crate) fn save(
         }
         let unfinished = path.with_extension("tmp");
         let mut file = File::create(&unfinished)?;
-        file.write_all(&encode(spot, result))?;
+        file.write_all(&encode(fingerprint(spot, solver), result))?;
         file.sync_all()?;
         drop(file);
         fs::rename(&unfinished, path)
@@ -115,13 +121,19 @@ pub(crate) fn save(
     })
 }
 
-/// 스팟의 조건 전체를 줄인 수. 결과에 영향을 주지 않는 스레드 수는 뺀다.
-fn fingerprint(spot: &SpotConfig) -> u64 {
+/// 스팟의 조건 전체와 푼 방법을 줄인 수. 결과에 영향을 주지 않는 스레드 수는 뺀다.
+fn fingerprint(spot: &SpotConfig, solver: FlopSolver) -> u64 {
     let spot = SpotConfig {
         threads: 0,
         ..spot.clone()
     };
-    checksum(format!("{spot:?}").as_bytes())
+    let mut text = format!("{spot:?}");
+    match solver {
+        // 방법을 구분하기 전에 저장한 파일도 그대로 읽는다.
+        FlopSolver::Cpu => {}
+        FlopSolver::Gpu => text.push_str(" gpu"),
+    }
+    checksum(text.as_bytes())
 }
 
 /// FNV-1a.
@@ -131,9 +143,9 @@ fn checksum(bytes: &[u8]) -> u64 {
     })
 }
 
-fn encode(spot: &SpotConfig, result: &FlopResult) -> Vec<u8> {
+fn encode(fingerprint: u64, result: &FlopResult) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
-    bytes.extend(fingerprint(spot).to_le_bytes());
+    bytes.extend(fingerprint.to_le_bytes());
     bytes.extend(result.exploitability.to_le_bytes());
     bytes.extend(result.iterations.to_le_bytes());
     bytes.extend(result.seconds.to_le_bytes());

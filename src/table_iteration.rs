@@ -157,7 +157,8 @@ impl TableIterationConfig {
 
 /// 되풀이한다. 플랍을 풀 때마다 `folder`에 저장하고, 이미 있는 것은 읽는다.
 ///
-/// 플랍 풀이는 `solve_flop`에 맡긴다. 보통은 [`solve_flop`](crate::solve_flop)을 넣는다.
+/// 플랍 풀이는 `solve_flop`에 맡긴다. 보통은 [`solve_flop`](crate::solve_flop)을 넣는다. 다른 것을 넣으면
+/// [`IterationConfig::flop_solver`]도 맞춘다.
 pub fn iterate_table(
     config: &TableIterationConfig,
     equities: &ThreeWayEquities,
@@ -396,9 +397,14 @@ fn solve_batch(
         })
         .collect();
     let folder = folder.join(batch.to_string());
-    let results = solve_jobs(&jobs, &places, &folder, solve_flop, &mut |solved| {
-        observe(TableIterationEvent::Flop(solved.event(batch)));
-    })?;
+    let results = solve_jobs(
+        &jobs,
+        &places,
+        &folder,
+        common.flop_solver,
+        solve_flop,
+        &mut |solved| observe(TableIterationEvent::Flop(solved.event(batch))),
+    )?;
 
     let missed = missed(&jobs, &places, &results);
     let seconds = results.iter().map(|result| result.seconds).sum();

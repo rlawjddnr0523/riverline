@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use gto_solver::{
-    ClassPairValue, ClassValues, Combo, FlopBatch, FlopResult, FlopValueError, HandClass,
-    IterationConfig, IterationError, IterationEvent, Player, PreflopActions, Range,
-    RepresentativeFlop, RivalOverlap, SpotConfig, TableIterationConfig, TableIterationEvent,
-    TableIterationReport, TableRoundReport, ThreeWayEquities, all_in_matchup, iterate,
-    iterate_table, parse_cards,
+    ClassPairValue, ClassValues, Combo, FlopBatch, FlopResult, FlopSolver, FlopStoreError,
+    FlopValueError, HandClass, IterationConfig, IterationError, IterationEvent, Player,
+    PreflopActions, Range, RepresentativeFlop, RivalOverlap, SpotConfig, TableIterationConfig,
+    TableIterationEvent, TableIterationReport, TableRoundReport, ThreeWayEquities, all_in_matchup,
+    iterate, iterate_table, parse_cards,
 };
 
 const CLASSES: usize = HandClass::COUNT;
@@ -224,6 +224,21 @@ fn an_interrupted_run_continues_to_the_same_result() {
         files.contains(&"raise2bb-fold-call-AsTd3c.values".to_string()),
         "{files:?}"
     );
+}
+
+#[test]
+fn flops_solved_another_way_are_refused() {
+    let config = config(2, 0);
+    let folder = Folder::new("solver");
+    let _ = run(&config, &folder.0, 1);
+    let mut other = config.clone();
+    other.common.flop_solver = FlopSolver::Gpu;
+    let (refused, solved) = run(&other, &folder.0, usize::MAX);
+    assert!(matches!(
+        refused,
+        Err(IterationError::Store(FlopStoreError::DifferentSpot(_)))
+    ));
+    assert_eq!(solved, 0);
 }
 
 #[test]

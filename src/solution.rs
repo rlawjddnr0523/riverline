@@ -19,7 +19,7 @@ use crate::tree::{Action, Decision, Layout, Node, Street};
 use crate::values::{dot, product, zeros};
 
 /// exploitability는 순회 두 번만큼 비싸서 매 반복이 아니라 이 간격마다 계산한다.
-const CHECK_INTERVAL: u32 = 10;
+pub(crate) const CHECK_INTERVAL: u32 = 10;
 
 /// 스팟을 DCFR로 푼다. 목표 exploitability 이하가 되거나 최대 반복 횟수에 닿으면 멈춘다.
 pub fn solve(config: &SpotConfig) -> Result<Solution, SpotError> {
@@ -143,7 +143,7 @@ pub fn solve_observed(
 /// 더 깊어질 수 있어 기본값 2MB보다 넉넉히 둔다.
 const STACK_SIZE: usize = 16 << 20;
 
-fn thread_pool(threads: usize) -> ThreadPool {
+pub(crate) fn thread_pool(threads: usize) -> ThreadPool {
     ThreadPoolBuilder::new()
         .num_threads(threads)
         .stack_size(STACK_SIZE)
@@ -152,7 +152,7 @@ fn thread_pool(threads: usize) -> ThreadPool {
 }
 
 /// [`FirstChoice`]를 만든다. 트리를 순회하지 않아 반복에 비하면 거의 시간이 들지 않는다.
-fn first_choice(root: View, layout: &Layout, spot: &Spot) -> FirstChoice {
+pub(crate) fn first_choice(root: View, layout: &Layout, spot: &Spot) -> FirstChoice {
     let mut node = &root.street.root;
     let decision = loop {
         let Node::Decision(decision) = node else {
@@ -302,20 +302,20 @@ impl std::error::Error for PathError {}
 /// 풀이 결과. 전략은 모두 평균 전략이다.
 pub struct Solution {
     /// 첫 스트리트.
-    street: Street,
+    pub(crate) street: Street,
     /// 트리 전체의 누적값.
-    tables: Vec<f32>,
+    pub(crate) tables: Vec<f32>,
     /// 루트의 보드.
-    board: Board,
+    pub(crate) board: Board,
     /// 풀 때 쓴 스레드. 노드 조회도 여기서 순회한다.
-    pool: ThreadPool,
-    layout: Layout,
-    spot: Spot,
-    exploitability: f64,
-    iterations: u32,
-    solve_time: Duration,
-    iteration_time: Duration,
-    peak_memory_bytes: Option<u64>,
+    pub(crate) pool: ThreadPool,
+    pub(crate) layout: Layout,
+    pub(crate) spot: Spot,
+    pub(crate) exploitability: f64,
+    pub(crate) iterations: u32,
+    pub(crate) solve_time: Duration,
+    pub(crate) iteration_time: Duration,
+    pub(crate) peak_memory_bytes: Option<u64>,
 }
 
 impl Solution {

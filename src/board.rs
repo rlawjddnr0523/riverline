@@ -545,9 +545,9 @@ pub(crate) struct Lane {
     /// 상대의 도달 확률 배열의 순번.
     pub(crate) reach: usize,
     /// 결과 배열의 순번과, 이겼을 때 얻는 양.
-    showdown: Option<(usize, f64)>,
+    pub(crate) showdown: Option<(usize, f64)>,
     /// 결과 배열의 순번과, 얻는 양. 폴드한 쪽이면 음수다.
-    fixed: Option<(usize, f64)>,
+    pub(crate) fixed: Option<(usize, f64)>,
 }
 
 impl Lane {
