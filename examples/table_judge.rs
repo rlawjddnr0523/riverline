@@ -16,8 +16,8 @@ use std::path::Path;
 
 use gto_solver::{
     FlopValueTable, HandClass, IterationConfig, PreflopActions, PreflopStrategy, PushFoldConfig,
-    TableGame, TableIterationConfig, TableModel, TableStart, ThreeWayEquities, all_in_matchup,
-    solve_push_fold,
+    TableGame, TableIterationConfig, TableModel, TableStart, ThreeWayEquities, ThreeWayFavorite,
+    all_in_matchup, solve_push_fold,
 };
 use serde_json::Value;
 
@@ -103,6 +103,12 @@ fn load(folder: &Path) -> Result<(Value, TableIterationConfig), Box<dyn Error>> 
     let mut config = TableIterationConfig {
         players: result["players"].as_u64().ok_or("사람 수가 없다")? as usize,
         three_way_factor: result["three_way_factor"].as_f64().ok_or("보정값이 없다")?,
+        // 예전 결과에는 적혀 있지 않다. 그때는 맨 나중에 행동하는 사람뿐이었다.
+        three_way_favorite: match result["three_way_favorite"].as_str() {
+            None | Some("last") => ThreeWayFavorite::LastToAct,
+            Some("raiser") => ThreeWayFavorite::Raiser,
+            Some(other) => return Err(format!("모르는 기준이다: {other}").into()),
+        },
         ..TableIterationConfig::default()
     };
     config.common.starting_stack = result["starting_stack"].as_f64().ok_or("스택이 없다")?;

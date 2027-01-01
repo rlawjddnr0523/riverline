@@ -5,7 +5,8 @@
 
 use gto_solver::{
     CardSet, Combo, HandClass, PreflopActions, PreflopGame, PreflopStrategy, RivalOverlap, Seat,
-    TableEnd, TableGame, TableModel, TableSolveConfig, ThreeWayEquities, all_in_matchup,
+    TableEnd, TableGame, TableModel, TableSolveConfig, ThreeWayEquities, ThreeWayFavorite,
+    all_in_matchup,
 };
 use rayon::prelude::*;
 
@@ -54,14 +55,25 @@ fn two_way(end: &TableEnd, own: (Seat, usize), rival: (Seat, usize)) -> f64 {
     mine / (mine + theirs)
 }
 
-/// 셋이 남았을 때 첫 번째가 얻는 몫.
-fn three_way(end: &TableEnd, hands: [(Seat, usize); 3]) -> f64 {
+/// 셋이 플랍을 보는 `end`에서 승률을 그대로 쓰는 사람.
+fn favorite(game: &TableGame, end: &TableEnd, rule: ThreeWayFavorite) -> Seat {
+    match rule {
+        ThreeWayFavorite::LastToAct => *end.left.iter().max_by_key(|&&seat| acts(seat)).unwrap(),
+        ThreeWayFavorite::Raiser => {
+            let steps: Vec<&str> = end.path.split('/').collect();
+            let raise = steps.iter().rposition(|step| step.starts_with("raise"));
+            let path = steps[..raise.unwrap()].join("/");
+            let taken = game.decisions().iter().find(|d| d.path == path);
+            taken.unwrap().seat
+        }
+    }
+}
+
+/// 셋이 남았을 때 첫 번째가 얻는 몫. 올인하지 않았으면 `favorite`의 승률만 그대로 쓴다.
+fn three_way(favorite: Option<Seat>, hands: [(Seat, usize); 3]) -> f64 {
     let part = |own: usize| {
         let [a, b] = [(own + 1) % 3, (own + 2) % 3];
-        let last = hands
-            .iter()
-            .all(|&(seat, _)| acts(seat) <= acts(hands[own].0));
-        let weight = if end.all_in || last {
+        let weight = if favorite.is_none_or(|seat| seat == hands[own].0) {
             1.0
         } else {
             THREE_WAY_FACTOR
@@ -112,10 +124,15 @@ fn deals(overlap: RivalOverlap) -> Vec<Vec<Vec<f64>>> {
 fn values_match_a_sum_over_every_class_triple() {
     let equities = odd_equities();
     let actions = PreflopActions::default();
-    for overlap in [RivalOverlap::Excluded, RivalOverlap::Ignored] {
+    for (overlap, three_way_favorite) in [
+        (RivalOverlap::Excluded, ThreeWayFavorite::LastToAct),
+        (RivalOverlap::Ignored, ThreeWayFavorite::LastToAct),
+        (RivalOverlap::Excluded, ThreeWayFavorite::Raiser),
+    ] {
         let model = TableModel {
             oop_factor: FACTOR,
             three_way_factor: THREE_WAY_FACTOR,
+            three_way_favorite,
             overlap,
         };
         let game = TableGame::many(3, 15.0, &actions, &model, &equities).unwrap();
@@ -129,8 +146,10 @@ fn values_match_a_sum_over_every_class_triple() {
         let mut expected = [0.0; 3];
         for end in game.ends() {
             let plays = plays(&game, &solution.strategy, end);
+            let favorite = (end.left.len() == 3 && !end.all_in)
+                .then(|| favorite(&game, end, three_way_favorite));
             for (hero, expected) in expected.iter_mut().enumerate() {
-                *expected += sum_over_triples(game.seats(), end, &plays, hero, &deals);
+                *expected += sum_over_triples(game.seats(), end, favorite, &plays, hero, &deals);
             }
         }
         for (ours, expected) in solution.values.average_evs.iter().zip(expected) {
@@ -171,6 +190,7 @@ fn plays(game: &TableGame, strategy: &PreflopStrategy, end: &TableEnd) -> Vec<Ve
 fn sum_over_triples(
     seats: &[Seat],
     end: &TableEnd,
+    favorite: Option<Seat>,
     plays: &[Vec<f64>],
     hero: usize,
     deals: &[Vec<Vec<f64>>],
@@ -198,7 +218,7 @@ fn sum_over_triples(
                         (true, true, false) => one[a],
                         (true, false, true) => other[b],
                         (true, true, true) => {
-                            three_way(end, [mine, (seats[first], a), (seats[second], b)])
+                            three_way(favorite, [mine, (seats[first], a), (seats[second], b)])
                         }
                     };
                     total +=
@@ -214,19 +234,6 @@ fn sum_over_triples(
 /// 넷부터는 폴드한 사람마다 따로, 나와 겹치지 않는 패로 폴드했을 확률을 곱한다.
 #[test]
 fn four_seats_match_a_sum_over_the_players_left() {
-    let model = TableModel {
-        oop_factor: FACTOR,
-        three_way_factor: THREE_WAY_FACTOR,
-        overlap: RivalOverlap::Ignored,
-    };
-    let actions = PreflopActions::default();
-    let game = TableGame::many(4, 15.0, &actions, &model, &odd_equities()).unwrap();
-    let config = TableSolveConfig {
-        target_gain_bb: 0.0,
-        max_iterations: 2,
-        ..TableSolveConfig::default()
-    };
-    let solution = game.solve(&config).unwrap();
     let deal: Vec<Vec<f64>> = HandClass::all()
         .map(|own| {
             let combos = own.combo_count() as f64 * 1_225.0;
@@ -235,21 +242,42 @@ fn four_seats_match_a_sum_over_the_players_left() {
                 .collect()
         })
         .collect();
-    let mut expected = [0.0; 4];
-    for end in game.ends() {
-        let plays = plays(&game, &solution.strategy, end);
-        for (hero, expected) in expected.iter_mut().enumerate() {
-            *expected += sum_over_players_left(game.seats(), end, &plays, hero, &deal);
+    let equities = odd_equities();
+    let actions = PreflopActions::default();
+    for three_way_favorite in [ThreeWayFavorite::LastToAct, ThreeWayFavorite::Raiser] {
+        let model = TableModel {
+            oop_factor: FACTOR,
+            three_way_factor: THREE_WAY_FACTOR,
+            three_way_favorite,
+            overlap: RivalOverlap::Ignored,
+        };
+        let game = TableGame::many(4, 15.0, &actions, &model, &equities).unwrap();
+        let config = TableSolveConfig {
+            target_gain_bb: 0.0,
+            max_iterations: 2,
+            ..TableSolveConfig::default()
+        };
+        let solution = game.solve(&config).unwrap();
+        let mut expected = [0.0; 4];
+        for end in game.ends() {
+            let plays = plays(&game, &solution.strategy, end);
+            let favorite = (end.left.len() == 3 && !end.all_in)
+                .then(|| favorite(&game, end, three_way_favorite));
+            for (hero, expected) in expected.iter_mut().enumerate() {
+                *expected +=
+                    sum_over_players_left(game.seats(), end, favorite, &plays, hero, &deal);
+            }
         }
-    }
-    for (ours, expected) in solution.values.average_evs.iter().zip(expected) {
-        assert!((ours - expected).abs() < 1e-5, "{ours} {expected}");
+        for (ours, expected) in solution.values.average_evs.iter().zip(expected) {
+            assert!((ours - expected).abs() < 1e-5, "{ours} {expected}");
+        }
     }
 }
 
 fn sum_over_players_left(
     seats: &[Seat],
     end: &TableEnd,
+    favorite: Option<Seat>,
     plays: &[Vec<f64>],
     hero: usize,
     deal: &[Vec<f64>],
@@ -284,7 +312,7 @@ fn sum_over_players_left(
                         let chance = deal[own][a] * plays[first][a];
                         for b in 0..CLASSES {
                             let share =
-                                three_way(end, [mine, (seats[first], a), (seats[second], b)]);
+                                three_way(favorite, [mine, (seats[first], a), (seats[second], b)]);
                             total += chance * deal[own][b] * plays[second][b] * (pot * share - put);
                         }
                     }

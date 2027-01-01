@@ -73,7 +73,7 @@ pub use spot::{Player, SpotConfig, SpotError};
 pub use table_game::{
     Estimate, Leak, RivalOverlap, Seat, SeatTrial, TableDecision, TableEnd, TableFlop,
     TableFlopReach, TableGame, TableModel, TableSolution, TableSolveConfig, TableStart,
-    TableTrialConfig, TableValues,
+    TableTrialConfig, TableValues, ThreeWayFavorite,
 };
 pub use table_iteration::{
     TableCheckReport, TableIterationConfig, TableIterationEvent, TableIterationReport,

@@ -19,7 +19,7 @@
 
 use rayon::prelude::*;
 
-use super::{CLASSES, Index, Next, TableGame, flop_order};
+use super::{CLASSES, Index, Next, TableGame};
 use crate::card::Card;
 use crate::combo::Combo;
 use crate::flop_search::Random;
@@ -104,24 +104,12 @@ impl TableGame {
     /// `hero`가 `rivals`와 남아 끝났을 때 팟에서 얻는 몫. `classes`는 자리마다의 핸드 클래스다.
     fn share(&self, end: usize, hero: Index, rivals: &[Index], classes: &[usize]) -> f64 {
         let own = classes[hero];
-        let order = |index: Index| flop_order(self.seats, self.seats[index]);
         match *rivals {
             [] => 1.0,
             [rival] => self.versus_shares(end, hero, rival)[classes[rival]][own],
             [first, second] => {
                 let three = self.shares.three.as_ref().expect("셋이 앉았다");
-                let shares = if self.ends[end].all_in {
-                    &three.all_in
-                } else {
-                    let last = if order(hero) > order(first).max(order(second)) {
-                        0
-                    } else if order(first) > order(second) {
-                        1
-                    } else {
-                        2
-                    };
-                    &three.flop[last]
-                };
+                let shares = three.shares(self.favorite(end, [hero, first, second]));
                 let (a, b) = (classes[first], classes[second]);
                 // 풀이의 표에는 두 상대가 그 패를 들 확률이 곱해져 있다.
                 f64::from(shares[own][a][b]) / f64::from(three.deals[own][a][b])
