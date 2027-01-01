@@ -38,6 +38,12 @@ pub enum Place {
         stack: f64,
         path: String,
     },
+    /// 여러 명이 앉은 테이블의 플랍 전.
+    Table {
+        players: u64,
+        stack: f64,
+        path: String,
+    },
     Flop {
         board: String,
         pot: f64,

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>riverline 9명 연습</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>riverline</h1>
+    <nav class="tabs" id="tabs" aria-label="화면"><a href="table" aria-current="page">9명 연습</a><a href="/#preflop">2명 플랍 전</a><a href="/#flop">직접 풀기</a><a href="/#records">내 기록</a></nav>
+  </header>
+
+  <p class="about" id="about" aria-live="polite">표를 읽고 있습니다.</p>
+
+  <div id="body" hidden>
+  <div class="bar">
+    <div class="stacks" id="stacks" role="group" aria-label="모두가 가진 칩"></div>
+    <div class="stacks" role="group" aria-label="볼 것"><button type="button" id="toQuiz">맞혀 보기</button><button type="button" id="toChart">표 보기</button></div>
+  </div>
+
+  <section id="quizBox">
+    <details class="pickers">
+      <summary id="picked"></summary>
+      <div class="filters">
+      <label class="field">내 자리 <select id="seatScope"></select></label>
+      <label class="field">낼 문제
+        <select id="scope">
+          <option value="">모든 상황</option>
+          <option value="open">앞이 모두 폴드했을 때</option>
+          <option value="raise">누가 레이즈했을 때</option>
+          <option value="allin">누가 올인했을 때</option>
+          <option value="here" id="hereOption" hidden></option>
+          <option value="missed" id="missedOption"></option>
+        </select>
+      </label>
+      <label class="field"><input type="checkbox" id="hard" checked> 헷갈리기 쉬운 패 위주로</label>
+      </div>
+    </details>
+    <div class="layout">
+      <section>
+        <div class="felt" id="felt"></div>
+        <p class="story" id="story"></p>
+        <p class="question strong" id="prompt" aria-live="polite"></p>
+        <div class="options" id="choices"></div>
+      </section>
+      <aside>
+        <section class="panel" id="answer" hidden><h2>이 상황의 답 전체</h2><div id="answerActions"></div><div id="answerMatrix"></div></section>
+        <section class="panel"><h2>오늘의 성적</h2><p id="tally"></p><ul class="rows mistakes" id="mistakes"></ul></section>
+      </aside>
+    </div>
+  </section>
+
+  <section id="chartBox" hidden>
+    <div class="filters">
+      <div class="stacks" id="seatButtons" role="group" aria-label="내 자리"></div>
+      <label class="field">상황 <select id="situation"></select></label>
+    </div>
+    <div class="layout">
+      <section>
+        <p class="question" id="chartQuestion"></p>
+        <div id="chartMatrix"></div>
+      </section>
+      <aside>
+        <section class="panel"><h2>전체 비율</h2><div id="chartActions"></div></section>
+        <section class="panel"><h2 id="chartHandTitle"></h2><div id="chartHand"></div><p class="buttons"><button type="button" id="practiceHere">이 상황만 연습하기</button></p></section>
+      </aside>
+    </div>
+  </section>
+
+  <section class="panel limits">
+    <h2>이 표를 쓸 때 알아 둘 점</h2>
+    <ul>
+      <li>모두가 똑같은 칩을 가졌고 앤티(모두가 조금씩 미리 내는 칩)가 없는 게임의 답입니다. 앤티가 있으면 이보다 더 많은 패로 들어가는 것이 맞습니다.</li>
+      <li>칩을 얼마나 따는지만 봅니다. 상금 순위에 가까워진 토너먼트 막판에는 이보다 조심해서 콜하는 것이 맞습니다.</li>
+      <li>상대도 이 표대로 친다고 봅니다. 사람들이 잘 접지 않는 자리라면 약한 패로 하는 올인은 덜 통합니다.</li>
+      <li id="quality"></li>
+    </ul>
+  </section>
+  </div>
+
+  <details class="terms">
+    <summary>말이 어렵다면</summary>
+    <dl>
+      <dt>UTG, UTG+1, UTG+2</dt><dd>맨 먼저 고르는 세 자리입니다. 뒤에 사람이 많이 남아 있어 좋은 패로만 들어갑니다.</dd>
+      <dt>LJ, HJ, CO</dt><dd>가운데 자리입니다. 뒤로 갈수록 남은 사람이 적어 조금씩 더 많은 패로 들어갑니다.</dd>
+      <dt>BTN</dt><dd>딜러 버튼이 있는 자리입니다. 뒤에 SB와 BB만 남습니다.</dd>
+      <dt>SB, BB</dt><dd>카드를 받기 전에 0.5bb와 1bb를 미리 내는 두 자리입니다. 플랍 전에는 맨 나중에 고릅니다.</dd>
+      <dt>bb</dt><dd>칩을 세는 단위입니다. BB가 미리 내는 만큼이 1bb입니다. 칩이 5,000이고 블라인드가 200/400이면 12.5bb입니다.</dd>
+      <dt>폴드, 콜, 체크</dt><dd>패를 버리기, 상대가 건 만큼 맞추기, 칩을 더 내지 않고 넘기기입니다.</dd>
+      <dt>림프</dt><dd>올리지 않고 1bb까지만 맞추고 들어가는 것입니다.</dd>
+      <dt>레이즈, 올인</dt><dd>앞사람이 건 것보다 더 걸기, 가진 칩을 전부 걸기입니다.</dd>
+      <dt>AKs, AKo</dt><dd>무늬가 같은 A와 K, 무늬가 다른 A와 K입니다. T는 10입니다.</dd>
+      <dt>손익</dt><dd>같은 결정을 아주 여러 번 했을 때 한 번에 평균 얼마를 버는지입니다. 한 판의 운은 빠져 있습니다.</dd>
+    </dl>
+  </details>
+</main>
+<script src="common.js"></script>
+<script src="seats.js"></script>
+<script src="table.js"></script>
+</body>
+</html>

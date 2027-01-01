@@ -2,18 +2,12 @@
 // 플랍 전의 표를 보고, 시작 패마다 무엇을 할지 맞혀 보는 화면. `app.js`보다 먼저 읽히므로, 여기서는 함수와 값만
 // 정하고 화면은 건드리지 않는다. SB가 먼저 하고 번갈아 하므로, 경로의 길이가 짝수면 SB의 차례다.
 
-/** 이보다 드문 상황의 표에는 덜 믿을 만하다고 적고, 문제로 내지 않는다. */
-const RARE_REACH = 0.001;
 const SEATS = ["SB(0.5bb를 먼저 낸 쪽)", "BB(1bb를 먼저 낸 쪽)"];
 
 /** 보고 있는 표. 아직 받지 못했으면 `table`이 `null`이다. */
 const chart = { stack: 0, table: null, path: "", hand: "AA" };
 /** 맞혀 보기. `question`은 지금 문제 `{ path, name, hand }`이고, `chosen`은 고른 행동의 번호다. */
 const quiz = { on: false, question: null, chosen: null, score: newScore() };
-
-/** 받침이 있으면 앞의 조사, 없으면 뒤의 조사를 붙인다. */
-const josa = (word, [closed, open]) => word + ((word.charCodeAt(word.length - 1) - 0xac00) % 28 ? closed : open);
-const comboCount = (name) => (name.length === 2 ? 6 : name[2] === "s" ? 4 : 12);
 
 /** 정밀한 표가 있는 스택을 먼저 고른다. */
 const favorite = () => (stacks.find(({ guessed }) => !guessed) ?? stacks[2]).stack;
@@ -28,11 +22,6 @@ function paid(stack, path) {
     else if (step === "limp" || step === "call") bets[player] = bets[1 - player];
   });
   return bets;
-}
-
-function preflopLabel(action) {
-  const names = { fold: "폴드", limp: "림프", check: "체크", call: "콜", allin: "올인" };
-  return names[action] ?? `${action.slice(5)}로 레이즈`;
 }
 
 function preflopMeaning(path, action) {
@@ -196,13 +185,6 @@ const EV_NOTE = "평균 손익은 카드를 받기 전의 칩과 비교한 값�
 
 // ───────── 맞혀 보기 ─────────
 
-/** 무게에 비례해 하나를 고른다. */
-function pick(items, weightOf) {
-  const weights = items.map(weightOf);
-  let left = Math.random() * weights.reduce((sum, weight) => sum + weight, 0);
-  return items[weights.findIndex((weight) => (left -= weight) < 0)] ?? items.at(-1);
-}
-
 /**
  * 실제로 오는 만큼 자주 나오는 문제 하나. 어느 쪽을 골라도 비슷한 패는 내지 않는다. `only`를 주면 그 상황에서만
  * 낸다.
@@ -218,13 +200,7 @@ function drawQuestion({ decisions }, only) {
   return askAbout(path, name);
 }
 
-/** 무늬를 아무거나 골라 문제로 만든다. */
-function askAbout(path, name) {
-  const suits = Object.keys(SUITS);
-  const first = pick(suits, () => 1);
-  const second = name[2] === "s" ? first : pick(suits.filter((suit) => suit !== first), () => 1);
-  return { path, name, hand: name[0] + first + name[1] + second };
-}
+const askAbout = (path, name) => ({ path, name, hand: dealt(name) });
 
 /** 틀렸던 문제 하나. 다른 것이 있으면 방금 푼 문제는 다시 내지 않는다. 없으면 `null`이다. */
 function drawMissed() {

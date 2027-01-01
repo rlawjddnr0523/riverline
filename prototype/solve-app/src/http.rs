@@ -14,11 +14,26 @@ const HEAD_LIMIT: u64 = 16 << 10;
 const BODY_LIMIT: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_secs(10);
 
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 10] = [
     (
         "/",
         "text/html; charset=utf-8",
         include_str!("../web/index.html"),
+    ),
+    (
+        "/table",
+        "text/html; charset=utf-8",
+        include_str!("../web/table.html"),
+    ),
+    (
+        "/table.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/table.js"),
+    ),
+    (
+        "/seats.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/seats.js"),
     ),
     (
         "/app.js",
@@ -223,20 +238,24 @@ mod tests {
         assert_eq!(read(&endless), Err(400));
     }
 
-    /// 화면이 부르는 파일은 모두 이 서버에 있다.
+    /// 두 화면이 부르는 파일은 모두 있고, 아무도 부르지 않는 파일은 없다.
     #[test]
-    fn every_file_of_the_page_is_served() {
-        let (_, _, page) = PAGES[0];
-        let files: Vec<&str> = ["src=\"", "rel=\"stylesheet\" href=\""]
+    fn every_file_of_the_pages_is_served() {
+        let pages = [
+            include_str!("../web/index.html"),
+            include_str!("../web/table.html"),
+        ];
+        let mut files: Vec<String> = ["src=\"", "rel=\"stylesheet\" href=\""]
             .iter()
-            .flat_map(|mark| page.split(mark).skip(1))
-            .map(|rest| rest.split('"').next().unwrap())
+            .flat_map(|mark| pages.iter().flat_map(move |page| page.split(mark).skip(1)))
+            .map(|rest| format!("/{}", rest.split('"').next().unwrap()))
             .collect();
-        assert_eq!(files.len(), PAGES.len() - 1);
-        for file in files {
-            let path = format!("/{file}");
-            assert!(PAGES.iter().any(|(served, ..)| *served == path), "{file}");
-        }
+        files.extend(["/".into(), "/table".into()]);
+        files.sort();
+        files.dedup();
+        let mut served: Vec<&str> = PAGES.iter().map(|(path, ..)| *path).collect();
+        served.sort();
+        assert_eq!(files, served);
     }
 
     #[test]
@@ -244,7 +263,7 @@ mod tests {
         let library = crate::library::Library::new("없는 폴더".into());
         let tables = crate::preflop::Tables::default();
         let records = crate::records::Records::new("없는 폴더/records.jsonl".into());
-        let api = Api::new(1 << 30, library, tables, records);
+        let api = Api::new(1 << 30, library, tables, Default::default(), records);
         let ask = |host: &str, origin: Option<&str>, method: &str, path: &str, is_json| {
             let request = Request {
                 method: method.into(),

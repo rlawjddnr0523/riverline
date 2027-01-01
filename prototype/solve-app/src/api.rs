@@ -10,6 +10,7 @@ use gto_solver::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::charts::Charts;
 use crate::library::{Library, Title};
 use crate::practice::{self, Dice, Ending, Stop};
 use crate::preflop::{Origin, Table, Tables};
@@ -102,6 +103,7 @@ pub struct Api {
     /// 마지막으로 연 판. 화면을 새로 열어도 이어서 볼 수 있게 한다.
     shown: Mutex<Option<Shown>>,
     tables: Tables,
+    charts: Charts,
     records: Records,
 }
 
@@ -130,13 +132,20 @@ struct Kept {
 impl Api {
     /// 예상 메모리가 `memory_limit`바이트를 넘는 스팟은 풀지 않는다. 다 푼 판은 `library`에 저장하고, 연습에서 내린
     /// 결정은 `records`에 적는다.
-    pub fn new(memory_limit: u64, library: Library, tables: Tables, records: Records) -> Api {
+    pub fn new(
+        memory_limit: u64,
+        library: Library,
+        tables: Tables,
+        charts: Charts,
+        records: Records,
+    ) -> Api {
         Api {
             bench: Workbench::default(),
             memory_limit,
             library: Arc::new(library),
             shown: Mutex::default(),
             tables,
+            charts,
             records,
         }
     }
@@ -153,6 +162,8 @@ impl Api {
             ("POST", "practice") => self.practice(body),
             ("GET", "stacks") => Ok(self.stacks()),
             ("GET", "preflop") => self.preflop(query),
+            ("GET", "charts") => Ok(self.charts.list()),
+            ("GET", "chart") => self.chart(query),
             ("GET", "library") => Ok(json!(self.library.list())),
             ("POST", "open") => self.open(body),
             ("POST", "delete") => self.delete(body),
@@ -396,6 +407,14 @@ impl Api {
     fn preflop(&self, query: &str) -> Result<Value, Refusal> {
         let stack: f64 = parameter(query, "stack").unwrap_or_default().parse()?;
         Ok(table_json(&*self.tables.at(stack)?))
+    }
+
+    /// 여러 명이 앉은 테이블의 표.
+    fn chart(&self, query: &str) -> Result<Value, Refusal> {
+        let number = |name| parameter(query, name).unwrap_or_default();
+        let (players, stack) = (number("players").parse()?, number("stack").parse()?);
+        let chart = self.charts.at(players, stack);
+        chart.cloned().ok_or(Refusal("그런 표가 없습니다".into()))
     }
 
     /// 시작 레인지가 어림한 표에서 오는지.
@@ -749,6 +768,7 @@ mod tests {
                 memory_limit,
                 Library::new(folder.clone()),
                 Tables::default(),
+                Charts::default(),
                 Records::new(folder.join("records.jsonl")),
             ),
             folder,
@@ -902,6 +922,11 @@ mod tests {
             assert_eq!(post(&api, "record", &wrong).status, 400, "{wrong}");
         }
         assert_eq!(all(), json!([decision]));
+        let mut table = decision.clone();
+        table["place"] =
+            json!({ "kind": "table", "players": 9, "stack": 10.0, "path": "fold/allin" });
+        assert_eq!(post(&api, "record", &table).status, 200);
+        assert_eq!(all(), json!([decision, table]));
         assert_eq!(post(&api, "forget", &json!({})).body, json!([]));
         assert_eq!(all(), json!([]));
     }
@@ -1085,6 +1110,23 @@ mod tests {
         assert!((0.01..0.5).contains(&reach), "{raise_call}");
         // 25bb에서 3벳에 콜하는 일은 거의 없다.
         assert!(table["flops"]["raise2bb/raise6bb/call"]["reach"].is_null());
+    }
+
+    #[test]
+    fn a_chart_of_a_full_table_is_given_as_it_is() {
+        let mut api = bench("charts", 1 << 20);
+        let chart = crate::charts::tests::chart(9, 10.0);
+        let folder = api.folder.join("charts");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("nine.json"), chart.to_string()).unwrap();
+        api.api.charts = Charts::read(&folder).0;
+        let listed = api.handle("GET", "charts", "", b"").body;
+        assert_eq!(listed, json!([{ "players": 9, "stack": 10.0 }]));
+        let given = api.handle("GET", "chart", "players=9&stack=10", b"");
+        assert_eq!((given.status, given.body), (200, chart));
+        for query in ["players=9&stack=15", "players=x&stack=10", "stack=10", ""] {
+            assert_eq!(api.handle("GET", "chart", query, b"").status, 400);
+        }
     }
 
     #[test]

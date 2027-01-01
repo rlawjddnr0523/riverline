@@ -5,6 +5,8 @@ const RANKS = "AKQJT98765432";
 const SUITS = { s: "♠", h: "♥", d: "♦", c: "♣" };
 /** 두 행동의 손익 차이가 이보다 작으면 어느 쪽이든 비슷하다고 알린다. */
 const SIMILAR_BB = 0.03;
+/** 이보다 드문 상황의 표에는 덜 믿을 만하다고 적고, 문제로 내지 않는다. */
+const RARE_REACH = 0.001;
 /** 가장 자주 오는 패와 비교해 이보다 드물면 빈 칸으로 둔다. */
 const EMPTY_SHARE = 0.01;
 /** 손해가 팟의 이 비율을 넘으면 큰 손해라고 한다. */
@@ -53,6 +55,38 @@ function tableAt(stack) {
     delete tables[stack];
     throw error;
   }));
+}
+
+/** 받침이 있으면 앞의 조사, 없으면 뒤의 조사를 붙인다. */
+const josa = (word, [closed, open]) => word + ((word.charCodeAt(word.length - 1) - 0xac00) % 28 ? closed : open);
+const comboCount = (name) => (name.length === 2 ? 6 : name[2] === "s" ? 4 : 12);
+
+/** 플랍 전 행동의 이름. */
+function preflopLabel(action) {
+  const names = { fold: "폴드", limp: "림프", check: "체크", call: "콜", allin: "올인" };
+  return names[action] ?? `${action.slice(5)}로 레이즈`;
+}
+
+/** 두 장의 시작 패 종류. `Ah5h`는 `A5s`다. */
+const className = (combo) => {
+  const [a, b] = [combo[0], combo[2]];
+  const [high, low] = RANKS.indexOf(a) <= RANKS.indexOf(b) ? [a, b] : [b, a];
+  return high + low + (high === low ? "" : combo[1] === combo[3] ? "s" : "o");
+};
+
+/** 무게에 비례해 하나를 고른다. */
+function pick(items, weightOf) {
+  const weights = items.map(weightOf);
+  let left = Math.random() * weights.reduce((sum, weight) => sum + weight, 0);
+  return items[weights.findIndex((weight) => (left -= weight) < 0)] ?? items.at(-1);
+}
+
+/** 시작 패 한 종류에서 무늬를 아무거나 고른 두 장. */
+function dealt(name) {
+  const suits = Object.keys(SUITS);
+  const first = pick(suits, () => 1);
+  const second = name[2] === "s" ? first : pick(suits.filter((suit) => suit !== first), () => 1);
+  return name[0] + first + name[1] + second;
 }
 
 function card(name, tag = "span") {
@@ -202,6 +236,17 @@ function verdictOf(evs, index, pot) {
   if (loss <= SIMILAR_BB) return "좋은 선택입니다.";
   const size = loss <= LARGE_LOSS * pot ? "조금 아쉬운" : "손해가 큰";
   return `${size} 선택입니다. 가장 좋은 행동보다 평균 ${loss.toFixed(2)}bb를 덜 법니다.`;
+}
+
+/** 기록에서 `isHere(자리)`인 문제 가운데 마지막으로 풀었을 때 틀린 것. `[{ path, name }]`이다. */
+function missedIn(records, isHere) {
+  const last = new Map();
+  for (const { place, hand, loss } of records) {
+    if (!isHere(place)) continue;
+    const name = className(hand);
+    last.set(`${place.path} ${name}`, { path: place.path, name, loss });
+  }
+  return [...last.values()].filter(({ loss }) => loss > SIMILAR_BB);
 }
 
 const newScore = () => ({ count: 0, good: 0, total: 0, mistakes: [] });

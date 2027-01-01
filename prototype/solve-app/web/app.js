@@ -369,12 +369,6 @@ function after(path, action, next) {
   return follow(path).board.length === 5 ? "패를 공개하고 승부합니다" : "카드를 끝까지 깔고 승부합니다";
 }
 
-const className = (combo) => {
-  const [a, b] = [combo[0], combo[2]];
-  const [high, low] = RANKS.indexOf(a) <= RANKS.indexOf(b) ? [a, b] : [b, a];
-  return high + low + (high === low ? "" : combo[1] === combo[3] ? "s" : "o");
-};
-
 /** 노드의 콤보를 시작 패 종류마다 모은다. */
 function classes(node) {
   const found = {};

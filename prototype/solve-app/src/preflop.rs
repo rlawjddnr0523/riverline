@@ -296,19 +296,9 @@ impl Tables {
     /// `folder`에 있는 결과 파일(`.json`)을 모두 읽는다. 스택이 같으면 이름이 뒤인 것을 쓴다. 읽지 못한 파일마다
     /// 그 까닭도 돌려준다. 폴더가 없으면 결과가 하나도 없는 것이다.
     pub fn read(folder: &Path) -> (Tables, Vec<String>) {
-        let mut paths: Vec<PathBuf> = fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .filter_map(|file| Some(file.ok()?.path()))
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "json")
-            })
-            .collect();
-        paths.sort();
         let mut known = HashMap::new();
         let mut problems = Vec::new();
-        for path in paths {
+        for path in json_files(folder) {
             let table = fs::read(&path)
                 .map_err(Box::from)
                 .and_then(|bytes| Table::read(&bytes));
@@ -340,6 +330,21 @@ impl Tables {
             .get(&stack.to_bits())
             .is_some_and(|table| table.origin != Origin::Guessed)
     }
+}
+
+/// `folder`에 있는 `.json` 파일들. 이름 순이고, 폴더가 없으면 비어 있다.
+pub fn json_files(folder: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| Some(file.ok()?.path()))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    paths.sort();
+    paths
 }
 
 #[cfg(test)]

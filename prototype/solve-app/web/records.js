@@ -26,19 +26,12 @@ function remember(place, hand, action, loss) {
   ask("record", record).catch((error) => { recordProblem = `연습한 것을 저장하지 못했습니다: ${error.message}`; });
 }
 
-/** `stack`의 플랍 전 문제 가운데 마지막으로 풀었을 때 틀린 것. `[{ path, name }]`이다. */
-function missedAt(stack) {
-  const last = new Map();
-  for (const { place, hand, loss } of records) {
-    if (place.kind !== "preflop" || place.stack !== stack) continue;
-    const name = className(hand);
-    last.set(`${place.path} ${name}`, { path: place.path, name, loss });
-  }
-  return [...last.values()].filter(({ loss }) => loss > SIMILAR_BB);
-}
+/** `stack`의 플랍 전 문제 가운데 마지막으로 풀었을 때 틀린 것. */
+const missedAt = (stack) => missedIn(records, (place) => place.kind === "preflop" && place.stack === stack);
 
 function placeName(place) {
   if (place.kind === "preflop") return `${place.stack}bb 플랍 전, ${pathName(place.path)}`;
+  if (place.kind === "table") return `${place.players}명 ${place.stack}bb, ${situationName(place, place.path)}`;
   const cards = place.board.length / 2 + stepsOf(place.path).filter((step) => step.includes(":")).length;
   return `${["플랍", "턴", "리버"][cards - 3]}, ${place.facing ? "상대가 걸었을 때" : "먼저 걸지 정할 때"}`;
 }
@@ -67,7 +60,8 @@ function renderRecords() {
     .slice(0, MOST_PLACES);
   $("weakest").replaceChildren(...places.map(({ name, place, score }) => {
     const again = place.kind === "preflop" && solved.includes(place.stack);
-    return recordRow(name, score, again && (() => practiceAt(place.stack, "here", place.path)));
+    const go = place.kind === "table" ? () => { location.href = tableAddress(place); } : () => practiceAt(place.stack, "here", place.path);
+    return recordRow(name, score, (again || place.kind === "table") && go);
   }));
   $("weakestNote").textContent = places.length === 0
     ? "아직 손해를 본 상황이 거의 없습니다."

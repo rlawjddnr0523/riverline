@@ -135,6 +135,33 @@ tr.chosen th, tr.chosen td { background: var(--out); }
 .terms dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; margin: 12px 0 0; }
 .terms dt { color: var(--ink); font-weight: 600; }
 .terms dd { margin: 0; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 12px 0 4px; }
+.filters .field { margin: 0; max-width: 100%; white-space: nowrap; }
+.filters select { min-width: 0; }
+.stacks button { min-height: 36px; }
+.felt { position: relative; max-width: 560px; aspect-ratio: 1.7; margin: 8px 0 14px; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); }
+.middle { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 6px; }
+.middle span:first-child { color: var(--muted); }
+.mine { display: flex; gap: 6px; }
+.mine .card { width: 50px; height: 66px; font-size: 20px; background: var(--bg); }
+.pickers { margin-top: 10px; }
+.pickers summary { cursor: pointer; width: fit-content; color: var(--muted); }
+.pickers summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.seat { position: absolute; transform: translate(-50%, -50%); display: grid; align-content: center; width: 72px; height: 46px; line-height: 1.25; text-align: center;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 13px; }
+.seat small { color: var(--muted); font-size: 12px; min-height: 1.25em; }
+.seat.out { opacity: 0.45; }
+.seat.in { border: 2px solid var(--raise); }
+.seat.shove { border-color: var(--allin); }
+.seat.in small { color: var(--ink); font-weight: 600; }
+.seat.me { border: 2px solid var(--focus); }
+.seat.me small { color: var(--focus); font-weight: 700; }
+.dealer { position: absolute; right: -7px; top: -7px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--ink); color: var(--bg); font: 700 11px/1 system-ui, sans-serif; }
+#answerMatrix { margin-top: 10px; }
+.limits { margin-top: 24px; }
+.limits ul { margin: 0; padding-left: 20px; color: var(--muted); }
+.limits li + li { margin-top: 4px; }
 @media (max-width: 900px) {
   .choices.row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .layout { grid-template-columns: minmax(0, 1fr); }
@@ -143,4 +170,7 @@ tr.chosen th, tr.chosen td { background: var(--out); }
   .terms dd { margin-bottom: 8px; }
   .deck { grid-template-columns: repeat(7, minmax(0, 1fr)); }
   main { padding: 16px 10px 40px; }
+  .felt { aspect-ratio: 1.45; margin-bottom: 10px; }
+  .seat { width: 62px; height: 42px; font-size: 12px; }
+  .options .action { padding: 7px 12px; margin-bottom: 6px; }
 }

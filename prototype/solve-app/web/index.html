@@ -10,7 +10,7 @@
 <main>
   <header>
     <h1>riverline</h1>
-    <nav class="tabs" aria-label="화면"><a href="#preflop" id="preflopTab">플랍 전 전략</a><a href="#flop" id="flopTab">직접 풀기</a><a href="#records" id="recordsTab">내 기록</a></nav>
+    <nav class="tabs" aria-label="화면"><a href="table">9명 연습</a><a href="#preflop" id="preflopTab">2명 플랍 전</a><a href="#flop" id="flopTab">직접 풀기</a><a href="#records" id="recordsTab">내 기록</a></nav>
   </header>
 
   <div id="preflopPage" hidden>
@@ -156,9 +156,9 @@
   </div>
 
   <div id="recordsPage" hidden>
-  <p class="about">'맞혀 보기'와 '직접 쳐 보기'에서 고른 것을 이 컴퓨터에만 적어 둡니다. 손해는 가장 좋은 행동보다 평균 얼마를 덜 버는지입니다.</p>
+  <p class="about">연습에서 고른 것을 이 컴퓨터에만 적어 둡니다. 손해는 가장 좋은 행동보다 평균 얼마를 덜 버는지입니다.</p>
   <p class="error" id="recordProblem" role="alert"></p>
-  <p id="recordsEmpty">아직 기록이 없습니다. '플랍 전 전략'에서 '맞혀 보기'를 눌러 시작해 보세요.</p>
+  <p id="recordsEmpty">아직 기록이 없습니다. '9명 연습'이나 '2명 플랍 전'에서 시작해 보세요.</p>
   <div class="layout" id="recordsBody" hidden>
     <section class="panel"><h2>손해가 큰 상황</h2><p class="note" id="weakestNote"></p><ul class="rows" id="weakest"></ul></section>
     <aside>
@@ -186,6 +186,7 @@
   </details>
 </main>
 <script src="common.js"></script>
+<script src="seats.js"></script>
 <script src="records.js"></script>
 <script src="practice.js"></script>
 <script src="preflop.js"></script>
