@@ -190,6 +190,8 @@ cargo run --release --example table_iteration -- <세 명의 승률표 파일> <
 cargo run --release --example table_iteration -- <세 명의 승률표 파일> 9 15 <저장 폴더> --favor-raiser 0.7
 ```
 
+플랍을 그래픽카드로 풀려면 `--features gpu`로 빌드하고 `--gpu`를 붙인다. CPU로 푼 것과는 답이 조금 달라, 저장 폴더를 따로 쓴다.
+
 결과 파일의 `three_way_favorite`에 쓴 방법(`last` 또는 `raiser`)이, `three_way_factor`에 보정값이 적힌다.
 
 ## 안 바뀐 플랍 건너뛰기

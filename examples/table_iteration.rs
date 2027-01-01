@@ -6,11 +6,12 @@
 //! - `--favor-raiser <수>`: 셋이 플랍을 볼 때, 맨 나중에 행동하는 사람이 아니라 마지막으로 레이즈한 사람의
 //!   승률을 그대로 쓰고 나머지 둘의 승률에 이 수를 곱한다.
 //! - `--few`: 끝까지 도는지만 보는 짧은 시험. 플랍을 바퀴마다 두 개, 확인에 세 개만 푼다. 답은 쓰지 않는다.
+//! - `--gpu`: 플랍의 리버를 그래픽카드에서 계산한다. `--features gpu`로 빌드해야 한다.
 //! - `--threads <수>`: 플랍 풀이에 쓸 스레드 수.
 //!
 //! 진행은 표준 출력에 한 줄에 하나씩 JSON으로 적는다. 결과는 저장 폴더의 `result.json`이다. 멈췄다가 같은
-//! 명령으로 다시 부르면 이어서 한다. 출발점이나 셋이 플랍을 볼 때의 어림을
-//! 바꿀 때는 저장 폴더도 바꾼다.
+//! 명령으로 다시 부르면 이어서 한다. 출발점이나 셋이 플랍을 볼 때의 어림, `--gpu`를 바꿀 때는 저장 폴더도
+//! 바꾼다.
 
 use std::error::Error;
 use std::iter;
@@ -18,9 +19,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use gto_solver::{
-    Card, FlopBatch, IterationEvent, RepresentativeFlop, TableGame, TableIterationConfig,
-    TableIterationEvent, TableIterationReport, TableRoundReport, TableStart, TableTrialConfig,
-    ThreeWayEquities, ThreeWayFavorite, iterate_table, peak_memory_bytes, solve_flop,
+    Card, FlopBatch, FlopSolver, IterationEvent, RepresentativeFlop, TableGame,
+    TableIterationConfig, TableIterationEvent, TableIterationReport, TableRoundReport, TableStart,
+    TableTrialConfig, ThreeWayEquities, ThreeWayFavorite, iterate_table, peak_memory_bytes,
+    solve_flop,
 };
 use serde_json::{Value, json};
 
@@ -35,7 +37,7 @@ const SHOWN_REACH: f64 = 1e-7;
 const DEALS: u64 = 4_000_000;
 
 const USAGE: &str = "사용법: table_iteration <승률표 파일> <사람 수> <시작 스택(bb)> <저장 폴더> \
-                     [--start allin] [--favor-raiser <수>] [--few] [--threads <수>]";
+                     [--start allin] [--favor-raiser <수>] [--few] [--gpu] [--threads <수>]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,17 +63,29 @@ fn main() -> Result<(), Box<dyn Error>> {
                 config.common.flops = few(&config.common.flops, 2);
                 config.common.check_flops = few(&config.common.check_flops, 3);
             }
+            "--gpu" => config.common.flop_solver = FlopSolver::Gpu,
             "--threads" => config.common.threads = options.next().ok_or(USAGE)?.parse()?,
             _ => return Err(USAGE.into()),
         }
     }
+    let solve = match config.common.flop_solver {
+        FlopSolver::Cpu => solve_flop,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
+        FlopSolver::Gpu => gto_solver::solve_flop_on_gpu,
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "gpu")))]
+        FlopSolver::Gpu => {
+            return Err(
+                "--gpu를 쓰려면 Windows나 macOS에서 --features gpu를 붙여 빌드해야 합니다".into(),
+            );
+        }
+    };
     let equities = ThreeWayEquities::from_bytes(&std::fs::read(equities)?)
         .ok_or("세 명의 승률표 파일이 아닙니다")?;
     let folder = Path::new(folder);
     let game = config.game(&equities)?;
 
     let mut progress = Progress::new(&config, &game);
-    let report = iterate_table(&config, &equities, folder, solve_flop, |event| {
+    let report = iterate_table(&config, &equities, folder, solve, |event| {
         progress.show(event);
     })?;
     progress.begin(progress.plan.len() - 1, 0);
@@ -288,6 +302,10 @@ fn result(
         "three_way_favorite": match config.three_way_favorite {
             ThreeWayFavorite::LastToAct => "last",
             ThreeWayFavorite::Raiser => "raiser",
+        },
+        "flop_solver": match config.common.flop_solver {
+            FlopSolver::Cpu => "cpu",
+            FlopSolver::Gpu => "gpu",
         },
         "seats": game.seats().iter().map(ToString::to_string).collect::<Vec<_>>(),
         "converged": report.converged,
