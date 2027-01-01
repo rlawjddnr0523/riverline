@@ -176,6 +176,8 @@ pub struct TableGame {
     raisers: Vec<Option<Index>>,
     /// 시험: 셋이 플랍을 볼 때, 맨 나중에 행동하는 사람 대신 레이즈한 사람만 승률을 그대로 받는다.
     raiser_model: bool,
+    /// 시험: 레이즈한 사람과 SB의 차례(자기, 앞자리 상대, 뒷자리 상대)마다, SB의 수만 따로 둔 몫.
+    sb_shares: Option<[[Option<Cube>; 3]; 3]>,
     /// 시험: 앤티처럼 카드를 받기 전에 팟에 넣어 둔 칩(bb).
     dead: f64,
 }
@@ -350,6 +352,7 @@ impl TableGame {
             solved: Vec::new(),
             raisers: Vec::new(),
             raiser_model: false,
+            sb_shares: None,
             dead: 0.0,
         };
         game.grow(Hand::deal(seats), starting_stack, actions);
@@ -361,6 +364,23 @@ impl TableGame {
     /// 아무도 레이즈하지 않았으면 모두 승률대로 나눈다.
     pub fn favor_raiser(&mut self) {
         self.raiser_model = true;
+    }
+
+    /// 시험: [`favor_raiser`](TableGame::favor_raiser)에서 SB가 콜했을 때만 `three_way_factor` 대신 `sb`를
+    /// 곱한다. `rest`는 `three_way_factor`와 같은 값을 넣는다.
+    pub fn favor_raiser_over_sb(&mut self, sb: f64, rest: f64, equities: &ThreeWayEquities) {
+        self.favor_raiser();
+        let three = self.shares.three.as_ref().expect("셋이 앉았다");
+        let cube = |raiser: usize, small: usize| {
+            (raiser != small).then(|| {
+                let mut weights = [rest; 3];
+                weights[raiser] = 1.0;
+                weights[small] = sb;
+                split_by(weights, equities, &three.deals)
+            })
+        };
+        let shares = array::from_fn(|raiser| array::from_fn(|small| cube(raiser, small)));
+        self.sb_shares = Some(shares);
     }
 
     /// 시험: 팟에 앤티 `dead`bb를 넣어 둔다. 낸 앤티는 손익에서 빼지 않는다. 플랍을 보는 곳이 없는
@@ -745,26 +765,28 @@ fn dealt_apart() -> Cube {
     cube
 }
 
+/// 자리마다 승률에 `weights`를 곱한 비율로 팟을 나눈 자기의 몫에 `deals`를 곱한 것.
+fn split_by(weights: [f64; 3], equities: &ThreeWayEquities, deals: &Cube) -> Cube {
+    cube(|own, first, second| {
+        let parts = [
+            weights[0] * equities.matchup_sixths(own, first, second),
+            weights[1] * equities.matchup_sixths(first, own, second),
+            weights[2] * equities.matchup_sixths(second, own, first),
+        ];
+        let total: f64 = parts.iter().sum();
+        // 있을 수 없는 셋이다. 겹침을 빼지 않으면 이런 셋에도 아주 작은 확률이 남는다.
+        let share = if total > 0.0 {
+            parts[0] / total
+        } else {
+            1.0 / 3.0
+        };
+        share * f64::from(deals[own.index()][first.index()][second.index()])
+    })
+}
+
 impl ThreeWayShares {
     fn new(factor: f64, equities: &ThreeWayEquities, deals: Cube, exact: bool) -> ThreeWayShares {
-        // 자리마다 승률에 곱하는 수로 팟을 나눈다.
-        let table = |weights: [f64; 3]| -> Cube {
-            cube(|own, first, second| {
-                let parts = [
-                    weights[0] * equities.matchup_sixths(own, first, second),
-                    weights[1] * equities.matchup_sixths(first, own, second),
-                    weights[2] * equities.matchup_sixths(second, own, first),
-                ];
-                let total: f64 = parts.iter().sum();
-                // 있을 수 없는 셋이다. 겹침을 빼지 않으면 이런 셋에도 아주 작은 확률이 남는다.
-                let share = if total > 0.0 {
-                    parts[0] / total
-                } else {
-                    1.0 / 3.0
-                };
-                share * f64::from(deals[own.index()][first.index()][second.index()])
-            })
-        };
+        let table = |weights: [f64; 3]| split_by(weights, equities, &deals);
         ThreeWayShares {
             all_in: table([1.0; 3]),
             flop: array::from_fn(|last| {
@@ -1065,7 +1087,26 @@ impl TableGame {
                     .filter(|_| !end.all_in);
                 let rivals = [&path.reach[first], &path.reach[second]];
                 let folds = self.all_come(folded.into_iter(), path);
-                let mut out = product(&three.shares_of_two(last, rivals), &folds);
+                let small = [hero, first, second]
+                    .iter()
+                    .position(|&index| self.seats[index] == Seat::Sb);
+                let apart = match (&self.sb_shares, last, small) {
+                    (Some(shares), Some(raiser), Some(small)) => shares[raiser][small].as_ref(),
+                    _ => None,
+                };
+                let shares = match apart {
+                    Some(cube) => ThreeWayShares::total(
+                        rivals[0],
+                        |own, class, reach, cells| {
+                            for (cell, share) in cells.iter_mut().zip(&cube[own][class]) {
+                                *cell += reach * share;
+                            }
+                        },
+                        |_, class| rivals[1][class],
+                    ),
+                    None => three.shares_of_two(last, rivals),
+                };
+                let mut out = product(&shares, &folds);
                 for (out, come) in out.iter_mut().zip(self.arrive(hero, path)) {
                     *out = pot * *out - put * come;
                 }

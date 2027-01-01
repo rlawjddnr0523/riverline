@@ -204,16 +204,18 @@ fn raiser(equities: &ThreeWayEquities, folder: &Path) -> Result<(), Box<dyn Erro
     }
     let strategy = strategy(&game, &result, config.common.temperature)?;
     print_gains("저장된 결과", &game, &numbers(&result["deviation_gains"]));
-    for factor in [0.6, 0.68, 0.75] {
+    // SB와 나머지의 수. 둘이 같으면 SB를 따로 두지 않아도 같은 값이 나와야 한다.
+    let pairs = [(0.6, 0.6), (0.7, 0.7), (0.53, 0.69), (0.45, 0.6)];
+    for (sb, factor) in pairs {
         config.three_way_factor = factor;
         let mut game = config.game(equities)?;
-        game.favor_raiser();
+        game.favor_raiser_over_sb(sb, factor, equities);
         for (&flop, table) in &tables {
             game.set_flop_values(flop, Some(table))?;
         }
         let values = game.evaluate(&strategy)?;
         print_gains(
-            &format!("콜한 사람이 {factor}"),
+            &format!("콜한 SB가 {sb}, 나머지가 {factor}"),
             &game,
             &values.deviation_gains,
         );
