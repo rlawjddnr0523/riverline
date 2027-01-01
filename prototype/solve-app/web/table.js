@@ -361,7 +361,7 @@ function practiceOnly(path) {
 }
 
 /** 두 종류의 게임. 앤티가 있는 표는 올인과 폴드만 다룬다. */
-const GAMES = [["데일리 (앤티 없음)", (chart) => !chart.ante], ["토너먼트 (앤티 있음)", (chart) => chart.ante > 0]];
+const GAMES = [["앤티 없음", (chart) => !chart.ante], ["앤티 있음", (chart) => chart.ante > 0]];
 
 /** 표를 고르는 단추. */
 function chartButton(text, pressed, chart) {
