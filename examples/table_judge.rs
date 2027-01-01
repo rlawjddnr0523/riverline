@@ -1,4 +1,4 @@
-//! 여러 명 테이블의 되풀이 결과를 판정할 때 쓰는 두 가지를 잰다.
+//! 여러 명 테이블의 되풀이 결과를 판정하고, 앱의 화면이 읽을 표로 바꾼다.
 //!
 //! - `cargo run --release --example table_judge -- <세 명의 승률표 파일> all-in <사람 수> <시작 스택(bb)>`
 //!   올인과 폴드만 허용해 풀고, 앞사람이 모두 폴드한 뒤의 SB와 BB를 두 명의 올인·폴드 풀이와 비교한다.
@@ -8,6 +8,8 @@
 //! - `cargo run --release --example table_judge -- <세 명의 승률표 파일> share <저장 폴더>`
 //!   둘이 보는 플랍을 푼 결과에서, 먼저 행동하는 자리가 승률에 비해 팟을 얼마나 얻었는지 잰다. 셋이
 //!   플랍을 볼 때의 보정값을 짐작하는 데 쓴다.
+//! - `cargo run --release --example table_judge -- <세 명의 승률표 파일> chart <저장 폴더> <새 파일>`
+//!   앱 시제품이 읽는 표를 만든다. 결과 파일에 없는 행동마다의 손익을 저장한 플랍의 값으로 다시 구해 넣는다.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -15,14 +17,19 @@ use std::iter;
 use std::path::Path;
 
 use gto_solver::{
-    FlopValueTable, HandClass, IterationConfig, PreflopActions, PreflopStrategy, PushFoldConfig,
-    TableGame, TableIterationConfig, TableModel, TableStart, ThreeWayEquities, ThreeWayFavorite,
-    all_in_matchup, solve_push_fold,
+    FlopValueTable, HandClass, IterationConfig, PreflopAction, PreflopActions, PreflopStrategy,
+    PushFoldConfig, TableGame, TableIterationConfig, TableModel, TableStart, ThreeWayEquities,
+    ThreeWayFavorite, all_in_matchup, solve_push_fold,
 };
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// 두 행동의 EV 차이가 이 이하인 핸드 클래스만 달라도 된다(bb).
 const ALLOWED_GAP: f64 = 0.01;
+/// 핸드 하나에서 이보다 드물게 오는 결정은 앱의 표에 넣지 않는다.
+const CHART_REACH: f64 = 1e-4;
+/// 결정에서 평균 이보다 드물게 하는 행동의 손익은 `null`로 적는다. 아무도 하지 않는 행동 뒤에서는 상대의 답이 아무
+/// 패나 들고 그렇게 했다고 보고 정해져, 그 값으로 좋고 나쁨을 말할 수 없다.
+const CHART_FREQUENCY: f64 = 1e-4;
 const FACTORS: [f64; 5] = [0.5, 0.6, 0.7, 0.85, 1.0];
 /// 결과 파일에 없는 결정을 채우는 횟수.
 const FILL_PASSES: u32 = 6;
@@ -31,7 +38,8 @@ const HEADER: usize = "riverline flop values 1\n".len() + 28;
 
 const USAGE: &str = "사용법: table_judge <승률표 파일> all-in <사람 수> <시작 스택(bb)>
         table_judge <승률표 파일> factor <저장 폴더>
-        table_judge <승률표 파일> share <저장 폴더>";
+        table_judge <승률표 파일> share <저장 폴더>
+        table_judge <승률표 파일> chart <저장 폴더> <새 파일>";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,6 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("all-in", [players, stack]) => all_in(&equities, players.parse()?, stack.parse()?),
         ("factor", [folder]) => factor(&equities, Path::new(folder)),
         ("share", [folder]) => share(&equities, Path::new(folder)),
+        ("chart", [folder, to]) => chart(&equities, Path::new(folder), Path::new(to)),
         _ => Err(USAGE.into()),
     }
 }
@@ -197,6 +206,80 @@ fn factor(equities: &ThreeWayEquities, folder: &Path) -> Result<(), Box<dyn Erro
         print_gains(&format!("보정값이 {factor}"), &game, &gains);
     }
     Ok(())
+}
+
+/// 앱 시제품이 읽는 표를 적는다. 시작 패마다의 값은 `hands`의 순서로 늘어놓는다.
+fn chart(equities: &ThreeWayEquities, folder: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
+    let (result, config) = load(folder)?;
+    let mut game = config.game(equities)?;
+    for (flop, table) in saved_tables(&config, &game, &result, folder)? {
+        game.set_flop_values(flop, Some(&table))?;
+    }
+    // 결과 파일에는 행동마다의 손익이 없고, 드문 결정은 아예 없다. 저장된 전략에서 이어 풀어 함께 구한다.
+    let start = strategy(&game, &result, config.common.temperature)?;
+    let solution = game.solve_smoothed(
+        &TableStart::Strategy(start.clone()),
+        config.common.temperature,
+    )?;
+    let (strategy, values) = (&solution.strategy, &solution.values);
+    let (mut decisions, mut moved) = (Map::new(), 0.0);
+    for (index, decision) in game.decisions().iter().enumerate() {
+        let (values, frequencies) = (&values.decisions[index], &strategy.frequencies[index]);
+        if values.reach < CHART_REACH {
+            continue;
+        }
+        for (at, reach) in values.class_reach.iter().enumerate() {
+            let rows = iter::zip(&start.frequencies[index], frequencies);
+            let apart: f64 = rows.map(|(a, b)| (a[at] - b[at]).abs()).sum();
+            moved += reach * apart / 2.0;
+        }
+        let share = |reach: &f64| round(reach / values.reach, 7);
+        let averages = &values.average_frequencies;
+        let evs = iter::zip(&decision.actions, averages).zip(&values.action_evs);
+        let evs = evs.map(|((&action, &average), row)| {
+            let known = action == PreflopAction::Fold || average >= CHART_FREQUENCY;
+            let row = row.iter().map(|ev| ev.map(|ev| round(ev, 4)));
+            known.then(|| row.collect::<Vec<_>>())
+        });
+        let value = json!({
+            "seat": decision.seat.to_string(),
+            "reach": values.reach,
+            "actions": decision.actions.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "averages": averages.iter().map(|&value| round(value, 5)).collect::<Vec<_>>(),
+            "shares": values.class_reach.iter().map(share).collect::<Vec<_>>(),
+            "frequencies": frequencies.iter().map(|row| row.map(|value| round(value, 4)).to_vec())
+                .collect::<Vec<_>>(),
+            "evs": evs.collect::<Vec<_>>(),
+        });
+        decisions.insert(decision.path.clone(), value);
+    }
+    println!(
+        "{}명 {}bb: {}걸음을 {:.0}초 동안 이어 풀었다. 한 판에서 저장된 전략과 다르게 고를 확률 {:.3}%, 결정 {}개 가운데 {}개를 적었다",
+        config.players,
+        config.common.starting_stack,
+        solution.iterations,
+        solution.solve_time.as_secs_f64(),
+        100.0 * moved,
+        game.decisions().len(),
+        decisions.len()
+    );
+    let gains = numbers(&result["check"]["deviation_gains"]);
+    let chart = json!({
+        "players": config.players,
+        "stack": config.common.starting_stack,
+        "converged": result["converged"],
+        // 확인용 플랍으로, 어느 자리든 혼자 전략을 바꿔 더 벌 수 있는 양. 확인하기 전이면 `null`이다.
+        "gain": (!gains.is_empty()).then(|| most(&gains)),
+        "hands": HandClass::all().map(|class| class.to_string()).collect::<Vec<_>>(),
+        "decisions": decisions,
+    });
+    std::fs::write(to, chart.to_string())?;
+    Ok(())
+}
+
+fn round(value: f64, digits: i32) -> f64 {
+    let scale = 10_f64.powi(digits);
+    (value * scale).round() / scale
 }
 
 fn print_gains(name: &str, game: &TableGame, gains: &[f64]) {
