@@ -4,6 +4,8 @@
 
 const packed = window.packedCharts;
 const STORE = "riverline-table-records";
+/** 마지막으로 연 표를 브라우저에 남기는 이름. */
+const LAST = "riverline-table-last";
 /** 잘못 골랐을 때의 손해가 이쯤보다 작은 패를 헷갈리기 쉬운 패로 보고 더 자주 낸다(bb). */
 const HARD_BB = 0.15;
 /** 정답보다 이만큼까지 덜 버는 행동은 거의 맞은 것으로 친다(bb). */
@@ -77,9 +79,11 @@ function questionsIn(paths, hard) {
   });
 }
 
-const missed = () => missedIn(records, ({ kind: type, players, stack }) => (
-  type === "table" && players === shown.chart.players && stack === shown.chart.stack
-)).filter(({ path }) => shown.chart.decisions[path]);
+/** 같은 표인지. 예전 기록에는 앤티가 적혀 있지 않다. */
+const isSame = (a, b) => a.players === b.players && a.stack === b.stack && (a.ante ?? 0) === (b.ante ?? 0);
+
+const missed = () => missedIn(records, (place) => place.kind === "table" && isSame(place, shown.chart))
+  .filter(({ path }) => shown.chart.decisions[path]);
 
 function nextQuestion() {
   const [scope, seat] = [$("scope").value, $("seatScope").value];
@@ -105,13 +109,13 @@ function nextQuestion() {
 
 function choose(index) {
   const { path, name, hand } = quiz.question;
-  const { players, stack } = shown.chart;
+  const { players, stack, ante } = shown.chart;
   const decision = decisionAt(path);
   const loss = lossOf(handAt(decision, name, decision.choices).evs, index);
   const action = decision.actions[decision.choices[index]];
   quiz.chosen = index;
   addScore(quiz.score, loss, { path, hand, action: preflopLabel(action) });
-  remember({ kind: "table", players, stack, path }, hand, action, loss);
+  remember({ kind: "table", players, stack, ante, path }, hand, action, loss);
   renderQuiz();
   $("choices").querySelector("button").focus({ preventScroll: true });
 }
@@ -135,11 +139,12 @@ function remember(place, hand, action, loss) {
 
 /** 나를 맨 아래에 두고 시계 방향으로 앉힌 테이블. 내 패는 가운데에 놓는다. */
 function renderFelt({ seats, now }, hand) {
-  const pot = seats.reduce((sum, { put }) => sum + put, 0);
+  const { ante } = shown.chart;
+  const pot = seats.reduce((sum, { put }) => sum + put, ante);
   const middle = element("div", "middle");
   const cards = element("div", "mine");
   cards.append(...cardsOf(hand));
-  middle.append(element("span", "", `팟 ${bb(pot)}`), cards);
+  middle.append(element("span", "", `팟 ${bb(pot)}${ante ? ` (앤티 ${bb(ante)})` : ""}`), cards);
   $("felt").replaceChildren(middle, ...seats.map(({ name, put, last }, index) => {
     const isMe = index === now;
     const state = isMe ? "me" : last === "fold" ? "out" : last ? "in" : "";
@@ -167,7 +172,7 @@ function storyOf({ seats, log, now }) {
 
 function meaning(action, { seats, now }) {
   const most = Math.max(...seats.map(({ put }) => put));
-  const left = bb(most - seats[now].put);
+  const left = bb(Math.min(most, seats[now].most) - seats[now].put);
   return {
     fold: "패를 버립니다",
     limp: `${left}만 더 내고 들어갑니다`,
@@ -190,7 +195,8 @@ function verdict(names, evs, chosen) {
   return right.length > 1 ? `맞았습니다. 정답은 ${answer}. 손익이 거의 같습니다.` : "맞았습니다.";
 }
 
-const EV_NOTE = "평균 손익은 카드를 받기 전의 칩과 비교한 값입니다. 그래서 바로 폴드해도 SB는 0.5bb, BB는 1bb를 잃습니다.";
+const evNote = ({ ante }) => "평균 손익은 카드를 받기 전의 칩과 비교한 값입니다. 그래서 바로 폴드해도 SB는 0.5bb, "
+  + (ante ? `BB는 앤티까지 ${bb(1 + ante)}를 잃습니다.` : "BB는 1bb를 잃습니다.");
 
 function renderQuiz() {
   renderMode();
@@ -227,7 +233,7 @@ function renderQuiz() {
 
   const loss = lossOf(evs, chosen);
   $("prompt").textContent = verdict(names, evs, chosen);
-  const notes = [EV_NOTE];
+  const notes = [evNote(shown.chart)];
   const dropped = decision.actions.filter((_, index) => !decision.evs[index]).map(preflopLabel);
   if (dropped.length) notes.push(`${josa(dropped.join(", "), ["은", "는"])} 이 상황에서 아무 패로도 거의 하지 않아 선택지에서 뺐습니다.`);
   if (loss <= SIMILAR_BB && frequencies[chosen] < 0.05) {
@@ -331,7 +337,7 @@ function renderChart() {
       ? `${josa(close.join(", "), ["은", "는"])} 손익 차이가 ${SIMILAR_BB}bb 이하라 어느 쪽을 골라도 비슷합니다.`
       : `${josa(close[0], ["이", "가"])} 가장 낫습니다.`),
     ...(evs.includes(null) ? [element("p", "note", "아무 패로도 거의 하지 않는 행동은 손익을 알 수 없어 '모름'으로 적습니다.")] : []),
-    element("p", "note", EV_NOTE),
+    element("p", "note", evNote(chart)),
   );
   $("practiceHere").disabled = decision.reach < RARE_REACH;
 }
@@ -354,22 +360,48 @@ function practiceOnly(path) {
   nextQuestion();
 }
 
-async function showTable({ players, stack }, path) {
-  const entry = charts.find((chart) => chart.players === players && chart.stack === stack) ?? charts[0];
-  entry.decisions ?? Object.assign(entry, await ask(`chart?players=${entry.players}&stack=${entry.stack}`));
+/** 두 종류의 게임. 앤티가 있는 표는 올인과 폴드만 다룬다. */
+const GAMES = [["데일리 (앤티 없음)", (chart) => !chart.ante], ["토너먼트 (앤티 있음)", (chart) => chart.ante > 0]];
+
+/** 표를 고르는 단추. */
+function chartButton(text, pressed, chart) {
+  const button = element("button", "", text);
+  button.type = "button";
+  button.setAttribute("aria-pressed", pressed);
+  button.onclick = () => openTable(chart);
+  return button;
+}
+
+async function showTable(wanted, path) {
+  const entry = charts.find((chart) => isSame(chart, wanted)) ?? charts[0];
+  entry.decisions ?? Object.assign(entry, await ask(`chart?players=${entry.players}&stack=${entry.stack}&ante=${entry.ante}`));
   const changed = shown.chart !== entry;
   shown.chart = entry;
-  $("stacks").replaceChildren(...charts.map((chart) => {
-    const button = element("button", "", `${chart.stack}bb`);
-    button.type = "button";
-    button.setAttribute("aria-pressed", chart === entry);
-    button.onclick = () => openTable(chart);
-    return button;
+  const { players, stack, ante } = entry;
+  try {
+    localStorage.setItem(LAST, JSON.stringify({ players, stack, ante }));
+  } catch {
+    // 저장을 막아 둔 브라우저에서는 늘 첫 표로 연다.
+  }
+  const games = GAMES.map(([name, has]) => [name, charts.filter(has)]).filter(([, inside]) => inside.length > 0);
+  $("games").hidden = games.length < 2;
+  $("games").replaceChildren(...games.map(([name, inside]) => {
+    const gap = (chart) => Math.abs(chart.stack - stack);
+    return chartButton(name, inside.includes(entry), inside.reduce((a, b) => (gap(b) < gap(a) ? b : a)));
   }));
-  $("about").textContent = `${entry.players}명이 모두 빅 블라인드 ${entry.stack}개(${entry.stack}bb)를 가졌을 때, 첫 카드 두 장으로 무엇을 할지 연습합니다.`;
+  const [, same] = games.find(([, inside]) => inside.includes(entry));
+  $("stacks").replaceChildren(...same.map((chart) => chartButton(`${chart.stack}bb`, chart === entry, chart)));
+  $("about").textContent = `${players}명이 모두 빅 블라인드 ${stack}개(${stack}bb)를 가졌을 때, 첫 카드 두 장으로 ${ante ? "올인할지 폴드할지" : "무엇을 할지"} 연습합니다.`;
+  $("anteLimit").textContent = ante
+    ? `모두가 똑같은 칩을 가졌고, BB가 앤티 ${bb(ante)}를 한 번에 내는 게임의 답입니다. 칩은 블라인드와 앤티를 내기 전에 셉니다.`
+    : "모두가 똑같은 칩을 가졌고 앤티(모두가 조금씩 미리 내는 칩)가 없는 게임의 답입니다. 앤티가 있으면 이보다 더 많은 패로 들어가는 것이 맞습니다.";
+  $("allInLimit").hidden = !ante;
+  $("raiseOption").hidden = $("raiseOption").disabled = Boolean(ante);
+  if (ante && $("scope").value === "raise") $("scope").value = "";
+  const gain = entry.gain < 0.001 ? "0.001bb도 더 벌지 못합니다" : `${entry.gain?.toFixed(3)}bb보다 더 벌지 못합니다`;
   $("quality").textContent = !entry.converged ? "계산이 정한 기준까지 안정되지 않아 최종 답이 아닙니다."
     : entry.gain === null ? "안정된 표이지만, 더 많은 플랍으로 하는 마지막 확인이 남아 있습니다."
-    : `riverline이 직접 계산한 표입니다. 한 사람이 혼자 전략을 바꿔도 한 판에 평균 ${entry.gain.toFixed(3)}bb보다 더 벌지 못합니다.`;
+    : `riverline이 직접 계산한 표입니다. 한 사람이 혼자 전략을 바꿔도 한 판에 평균 ${gain}.`;
   if (!entry.decisions[shown.path]) shown.path = "";
   if (changed) {
     quiz.here = null;
@@ -386,8 +418,16 @@ const openTable = (...chosen) => showTable(...chosen).catch((error) => { $("abou
 
 /** 주소에 적힌 표와 상황을 연다. */
 function openAddress() {
-  const [, players, stack, path] = decodeURIComponent(location.hash).match(/^#(\d+)-([\d.]+):(.*)$/) ?? [];
-  return openTable(players ? { players: Number(players), stack: Number(stack) } : charts[0], path);
+  const [, players, stack, ante, path] = decodeURIComponent(location.hash)
+    .match(/^#(\d+)-([\d.]+)(?:-([\d.]+))?:(.*)$/) ?? [];
+  if (players) return openTable({ players: Number(players), stack: Number(stack), ante: Number(ante ?? 0) }, path);
+  let last = null;
+  try {
+    last = JSON.parse(localStorage.getItem(LAST));
+  } catch {
+    // 남긴 것이 없거나 읽을 수 없으면 첫 표를 연다.
+  }
+  return openTable(last ?? charts[0]);
 }
 
 async function begin() {
@@ -402,6 +442,8 @@ async function begin() {
   } else {
     [charts, records] = await Promise.all([ask("charts"), ask("records")]);
   }
+  // 앤티를 적지 않은 표는 앤티가 없는 것이다.
+  for (const chart of charts) chart.ante ??= 0;
   if (charts.length === 0) {
     $("about").textContent = "연습할 표가 없습니다. 앱 폴더의 charts에 표 파일을 넣고 프로그램을 다시 켜 주세요.";
     return;

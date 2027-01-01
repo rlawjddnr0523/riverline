@@ -16,6 +16,7 @@
   <p class="about" id="about" aria-live="polite">표를 읽고 있습니다.</p>
 
   <div id="body" hidden>
+  <div class="stacks games" id="games" role="group" aria-label="게임"></div>
   <div class="bar">
     <div class="stacks" id="stacks" role="group" aria-label="모두가 가진 칩"></div>
     <div class="stacks" role="group" aria-label="볼 것"><button type="button" id="toQuiz">맞혀 보기</button><button type="button" id="toChart">표 보기</button></div>
@@ -30,7 +31,7 @@
         <select id="scope">
           <option value="">모든 상황</option>
           <option value="open">앞이 모두 폴드했을 때</option>
-          <option value="raise">누가 레이즈했을 때</option>
+          <option value="raise" id="raiseOption">누가 레이즈했을 때</option>
           <option value="allin">누가 올인했을 때</option>
           <option value="here" id="hereOption" hidden></option>
           <option value="missed" id="missedOption"></option>
@@ -73,7 +74,8 @@
   <section class="panel limits">
     <h2>이 표를 쓸 때 알아 둘 점</h2>
     <ul>
-      <li>모두가 똑같은 칩을 가졌고 앤티(모두가 조금씩 미리 내는 칩)가 없는 게임의 답입니다. 앤티가 있으면 이보다 더 많은 패로 들어가는 것이 맞습니다.</li>
+      <li id="anteLimit"></li>
+      <li id="allInLimit">올인과 폴드만 다룹니다. 2bb쯤으로 작게 올리는 선택은 이 표에 없고, 칩이 많을수록 작게 올리는 편이 나은 패가 늘어납니다.</li>
       <li>칩을 얼마나 따는지만 봅니다. 상금 순위에 가까워진 토너먼트 막판에는 이보다 조심해서 콜하는 것이 맞습니다.</li>
       <li>상대도 이 표대로 친다고 봅니다. 사람들이 잘 접지 않는 자리라면 약한 패로 하는 올인은 덜 통합니다.</li>
       <li id="quality"></li>
@@ -89,6 +91,7 @@
       <dt>BTN</dt><dd>딜러 버튼이 있는 자리입니다. 뒤에 SB와 BB만 남습니다.</dd>
       <dt>SB, BB</dt><dd>카드를 받기 전에 0.5bb와 1bb를 미리 내는 두 자리입니다. 플랍 전에는 맨 나중에 고릅니다.</dd>
       <dt>bb</dt><dd>칩을 세는 단위입니다. BB가 미리 내는 만큼이 1bb입니다. 칩이 5,000이고 블라인드가 200/400이면 12.5bb입니다.</dd>
+      <dt>앤티</dt><dd>카드를 받기 전에 블라인드 말고도 따로 내는 칩입니다. 토너먼트에서는 BB가 모두의 몫으로 1bb를 한 번에 내는 일이 많습니다.</dd>
       <dt>폴드, 콜, 체크</dt><dd>패를 버리기, 상대가 건 만큼 맞추기, 칩을 더 내지 않고 넘기기입니다.</dd>
       <dt>림프</dt><dd>올리지 않고 1bb까지만 맞추고 들어가는 것입니다.</dd>
       <dt>레이즈, 올인</dt><dd>앞사람이 건 것보다 더 걸기, 가진 칩을 전부 걸기입니다.</dd>

@@ -8,21 +8,23 @@ const SEAT_NAMES = {
 const seatsOf = (players) => Object.keys(SEAT_NAMES).slice(-players);
 
 /**
- * `path`까지의 행동을 자리마다 나눈 것. `seats`는 `{ name, put, last }`(낸 칩과 마지막 행동)이고, `log`는 차례대로
- * `{ name, step }`, `now`는 이제 고를 자리의 번호다.
+ * `path`까지의 행동을 자리마다 나눈 것. `seats`는 `{ name, put, most, last }`(건 칩, 걸 수 있는 칩, 마지막 행동)이고,
+ * `log`는 차례대로 `{ name, step }`, `now`는 이제 고를 자리의 번호다. 앤티는 BB가 따로 내므로 BB는 그만큼 적게 건다.
  */
-function replay({ players, stack }, path) {
-  const seats = seatsOf(players).map((name) => ({ name, put: { sb: 0.5, bb: 1 }[name] ?? 0, last: null }));
+function replay({ players, stack, ante = 0 }, path) {
+  const seats = seatsOf(players).map((name) => (
+    { name, put: { sb: 0.5, bb: 1 }[name] ?? 0, most: name === "bb" ? stack - ante : stack, last: null }
+  ));
   const log = [];
   let now = 0;
   for (const step of stepsOf(path)) {
     const seat = seats[now];
-    if (step === "allin") seat.put = stack;
+    if (step === "allin") seat.put = seat.most;
     else if (step.startsWith("raise")) seat.put = parseFloat(step.slice(5));
-    else if (step === "call" || step === "limp") seat.put = Math.max(...seats.map(({ put }) => put));
+    else if (step === "call" || step === "limp") seat.put = Math.min(seat.most, Math.max(...seats.map(({ put }) => put)));
     seat.last = step;
     log.push({ name: seat.name, step });
-    do now = (now + 1) % players; while (seats[now].last === "fold" || seats[now].put === stack);
+    do now = (now + 1) % players; while (seats[now].last === "fold" || seats[now].put === seats[now].most);
   }
   return { seats, log, now };
 }
@@ -40,4 +42,4 @@ function situationName(table, path) {
 }
 
 /** 그 상황만 연습하는 주소. */
-const tableAddress = ({ players, stack, path }) => `table#${players}-${stack}:${path}`;
+const tableAddress = ({ players, stack, ante, path }) => `table#${players}-${stack}${ante ? `-${ante}` : ""}:${path}`;

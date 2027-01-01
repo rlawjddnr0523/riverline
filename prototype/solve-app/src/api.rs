@@ -413,7 +413,11 @@ impl Api {
     fn chart(&self, query: &str) -> Result<Value, Refusal> {
         let number = |name| parameter(query, name).unwrap_or_default();
         let (players, stack) = (number("players").parse()?, number("stack").parse()?);
-        let chart = self.charts.at(players, stack);
+        let ante = match number("ante").as_str() {
+            "" => 0.0,
+            ante => ante.parse()?,
+        };
+        let chart = self.charts.at(players, stack, ante);
         chart.cloned().ok_or(Refusal("그런 표가 없습니다".into()))
     }
 
@@ -923,10 +927,17 @@ mod tests {
         }
         assert_eq!(all(), json!([decision]));
         let mut table = decision.clone();
-        table["place"] =
-            json!({ "kind": "table", "players": 9, "stack": 10.0, "path": "fold/allin" });
+        table["place"] = json!({
+            "kind": "table", "players": 9, "stack": 10.0, "ante": 1.0, "path": "fold/allin",
+        });
         assert_eq!(post(&api, "record", &table).status, 200);
         assert_eq!(all(), json!([decision, table]));
+        // 앤티를 적지 않던 때의 기록은 앤티가 없는 것으로 읽는다.
+        let mut old = table.clone();
+        old["place"].as_object_mut().unwrap().remove("ante");
+        assert_eq!(post(&api, "record", &old).status, 200);
+        old["place"]["ante"] = json!(0.0);
+        assert_eq!(all(), json!([decision, table, old]));
         assert_eq!(post(&api, "forget", &json!({})).body, json!([]));
         assert_eq!(all(), json!([]));
     }
@@ -1121,10 +1132,22 @@ mod tests {
         std::fs::write(folder.join("nine.json"), chart.to_string()).unwrap();
         api.api.charts = Charts::read(&folder).0;
         let listed = api.handle("GET", "charts", "", b"").body;
-        assert_eq!(listed, json!([{ "players": 9, "stack": 10.0 }]));
+        assert_eq!(
+            listed,
+            json!([{ "players": 9, "stack": 10.0, "ante": 0.0 }])
+        );
         let given = api.handle("GET", "chart", "players=9&stack=10", b"");
         assert_eq!((given.status, given.body), (200, chart));
-        for query in ["players=9&stack=15", "players=x&stack=10", "stack=10", ""] {
+        let given = api.handle("GET", "chart", "players=9&stack=10&ante=0", b"");
+        assert_eq!(given.status, 200);
+        for query in [
+            "players=9&stack=15",
+            "players=9&stack=10&ante=1",
+            "players=9&stack=10&ante=x",
+            "players=x&stack=10",
+            "stack=10",
+            "",
+        ] {
             assert_eq!(api.handle("GET", "chart", query, b"").status, 400);
         }
     }

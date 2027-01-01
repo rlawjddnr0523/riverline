@@ -31,7 +31,7 @@ const missedAt = (stack) => missedIn(records, (place) => place.kind === "preflop
 
 function placeName(place) {
   if (place.kind === "preflop") return `${place.stack}bb 플랍 전, ${pathName(place.path)}`;
-  if (place.kind === "table") return `${place.players}명 ${place.stack}bb, ${situationName(place, place.path)}`;
+  if (place.kind === "table") return `${place.players}명 ${place.stack}bb${place.ante ? " 앤티 있음" : ""}, ${situationName(place, place.path)}`;
   const cards = place.board.length / 2 + stepsOf(place.path).filter((step) => step.includes(":")).length;
   return `${["플랍", "턴", "리버"][cards - 3]}, ${place.facing ? "상대가 걸었을 때" : "먼저 걸지 정할 때"}`;
 }

@@ -1,6 +1,6 @@
 //! 여러 명이 앉은 테이블의 플랍 전 표.
 //!
-//! 엔진의 `table_judge … chart`가 만든 파일을 그대로 화면에 건넨다. 두 명의 표([`crate::preflop`])와 달리 여기서
+//! 엔진의 `table_judge … chart`와 `ante_chart`가 만든 파일을 그대로 화면에 건넨다. 두 명의 표([`crate::preflop`])와 달리 여기서
 //! 새로 만들지는 못한다.
 
 use std::error::Error;
@@ -15,19 +15,25 @@ use crate::preflop::json_files;
 const RARE_REACH: f64 = 1e-3;
 const HANDS: usize = 169;
 
-/// 사람이 적은 것부터, 사람이 같으면 스택이 작은 것부터.
+/// 사람이 적은 것부터, 사람이 같으면 앤티와 스택이 작은 것부터.
 #[derive(Default)]
 pub struct Charts(Vec<Value>);
 
-/// 표 하나를 가리키는 사람 수와 스택(bb).
-fn key(chart: &Value) -> Option<(u64, f64)> {
-    Some((chart["players"].as_u64()?, chart["stack"].as_f64()?))
+/// BB가 내는 앤티(bb). 적혀 있지 않으면 없는 것이다.
+fn ante(chart: &Value) -> Option<f64> {
+    chart.get("ante").map_or(Some(0.0), Value::as_f64)
+}
+
+/// 표 하나를 가리키는 사람 수, 앤티, 스택(bb).
+fn key(chart: &Value) -> Option<(u64, f64, f64)> {
+    let players = chart["players"].as_u64()?;
+    Some((players, ante(chart)?, chart["stack"].as_f64()?))
 }
 
 /// 화면이 그릴 수 있는 표인지 본다.
 fn check(chart: &Value) -> Result<(), Box<dyn Error>> {
     let size = |value: &Value| value.as_array().map(Vec::len);
-    key(chart).ok_or("사람 수나 스택이 없습니다")?;
+    key(chart).ok_or("사람 수나 스택이 없거나 앤티가 수가 아닙니다")?;
     if size(&chart["hands"]) != Some(HANDS) {
         return Err("시작 패가 169가지가 아닙니다".into());
     }
@@ -61,7 +67,7 @@ fn check(chart: &Value) -> Result<(), Box<dyn Error>> {
 }
 
 impl Charts {
-    /// `folder`에 있는 표(`.json`)를 모두 읽는다. 사람 수와 스택이 같으면 이름이 뒤인 것을 쓴다. 읽지 못한 파일마다
+    /// `folder`에 있는 표(`.json`)를 모두 읽는다. 사람 수, 앤티, 스택이 같으면 이름이 뒤인 것을 쓴다. 읽지 못한 파일마다
     /// 그 까닭도 돌려준다.
     pub fn read(folder: &Path) -> (Charts, Vec<String>) {
         let (mut charts, mut problems) = (Vec::new(), Vec::new());
@@ -83,17 +89,17 @@ impl Charts {
         (Charts(charts), problems)
     }
 
-    /// 표마다의 사람 수와 스택.
+    /// 표마다의 사람 수, 스택, 앤티.
     pub fn list(&self) -> Value {
         let charts = self.0.iter();
         charts
-            .map(|chart| json!({ "players": chart["players"], "stack": chart["stack"] }))
+            .map(|chart| json!({ "players": chart["players"], "stack": chart["stack"], "ante": ante(chart) }))
             .collect()
     }
 
-    pub fn at(&self, players: u64, stack: f64) -> Option<&Value> {
+    pub fn at(&self, players: u64, stack: f64, ante: f64) -> Option<&Value> {
         let mut charts = self.0.iter();
-        charts.find(|chart| key(chart) == Some((players, stack)))
+        charts.find(|chart| key(chart) == Some((players, ante, stack)))
     }
 
     /// 서버 없이 열 수 있게, 표와 화면을 묶은 HTML 파일 하나.
@@ -160,12 +166,15 @@ pub mod tests {
         broken["decisions"][""]["evs"] = json!([null]);
         let mut newer = chart(9, 10.0);
         newer["gain"] = json!(0.001);
+        let mut with_ante = chart(9, 5.0);
+        with_ante["ante"] = json!(1.0);
         for (name, value) in [
             ("a.json", chart(9, 15.0)),
             ("b.json", chart(9, 10.0)),
             ("c.json", newer.clone()),
             ("d.json", broken),
             ("e.json", json!({ "players": 9 })),
+            ("f.json", with_ante.clone()),
         ] {
             fs::write(folder.join(name), value.to_string()).unwrap();
         }
@@ -173,10 +182,16 @@ pub mod tests {
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("d.json") && problems[1].contains("e.json"));
-        let listed = json!([{ "players": 9, "stack": 10.0 }, { "players": 9, "stack": 15.0 }]);
+        let listed = json!([
+            { "players": 9, "stack": 10.0, "ante": 0.0 },
+            { "players": 9, "stack": 15.0, "ante": 0.0 },
+            { "players": 9, "stack": 5.0, "ante": 1.0 },
+        ]);
         assert_eq!(charts.list(), listed);
-        assert_eq!(charts.at(9, 10.0), Some(&newer));
-        assert_eq!(charts.at(6, 10.0), None);
+        assert_eq!(charts.at(9, 10.0, 0.0), Some(&newer));
+        assert_eq!(charts.at(9, 5.0, 1.0), Some(&with_ante));
+        assert_eq!(charts.at(9, 5.0, 0.0), None);
+        assert_eq!(charts.at(6, 10.0, 0.0), None);
 
         // 묶은 파일은 다른 파일을 부르지 않고, 드문 상황은 뺀다.
         let page = charts.page();

@@ -4,8 +4,14 @@
   --cell-ink: #14161a; --out: #ebe9e3; --big: #c25a26;
   --heart: #b3322e; --diamond: #1f5fbf; --club: #22724f;
 }
+:root[data-theme="dark"] {
+  --bg: #16181b; --panel: #1f2226; --ink: #eceae4; --muted: #a2a6ab; --line: #34383d;
+  --fold: #5b6672; --passive: #2c8161; --raise: #b96c20; --allin: #a53430; --focus: #7fb0ff;
+  --cell-ink: #ffffff; --out: #25282c; --big: #a5481d;
+  --heart: #ef8078; --diamond: #7fb0ff; --club: #6cc59b;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #16181b; --panel: #1f2226; --ink: #eceae4; --muted: #a2a6ab; --line: #34383d;
     --fold: #5b6672; --passive: #2c8161; --raise: #b96c20; --allin: #a53430; --focus: #7fb0ff;
     --cell-ink: #ffffff; --out: #25282c; --big: #a5481d;
@@ -33,6 +39,7 @@ button:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .stacks { display: flex; flex-wrap: wrap; gap: 6px; }
 .stacks button { background: var(--panel); }
+.games { margin-bottom: 8px; }
 .stacks button[aria-pressed="true"] { border-color: var(--ink); font-weight: 700; }
 #chartNote { margin-bottom: 16px; }
 .warn { border-left: 4px solid var(--raise); padding-left: 10px; }
@@ -141,7 +148,7 @@ tr.chosen th, tr.chosen td { background: var(--out); }
 .stacks button { min-height: 36px; }
 .felt { position: relative; max-width: 560px; aspect-ratio: 1.7; margin: 8px 0 14px; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); }
 .middle { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 6px; }
-.middle span:first-child { color: var(--muted); }
+.middle > span { color: var(--muted); }
 .mine { display: flex; gap: 6px; }
 .mine .card { width: 50px; height: 66px; font-size: 20px; background: var(--bg); }
 .pickers { margin-top: 10px; }

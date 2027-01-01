@@ -42,6 +42,9 @@ pub enum Place {
     Table {
         players: u64,
         stack: f64,
+        /// BB가 내는 앤티(bb). 예전 기록에는 적혀 있지 않다.
+        #[serde(default)]
+        ante: f64,
         path: String,
     },
     Flop {
