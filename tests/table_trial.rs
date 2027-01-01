@@ -2,7 +2,7 @@
 
 use gto_solver::{
     HandClass, PreflopActions, PreflopStrategy, RivalOverlap, SeatTrial, TableGame, TableModel,
-    TableSolveConfig, TableTrialConfig, ThreeWayEquities,
+    TableSolveConfig, TableTrialConfig, ThreeWayEquities, ThreeWayFavorite,
 };
 
 const CLASSES: usize = HandClass::COUNT;
@@ -22,8 +22,13 @@ fn odd_equities() -> ThreeWayEquities {
 }
 
 fn table(players: usize, overlap: RivalOverlap) -> TableGame {
+    table_favoring(ThreeWayFavorite::LastToAct, players, overlap)
+}
+
+fn table_favoring(favorite: ThreeWayFavorite, players: usize, overlap: RivalOverlap) -> TableGame {
     let model = TableModel {
         three_way_factor: 0.7,
+        three_way_favorite: favorite,
         overlap,
         ..TableModel::default()
     };
@@ -47,7 +52,16 @@ fn total_ev(seats: &[SeatTrial]) -> f64 {
 /// 덜 푼 전략이라 혼자 바꿔 더 버는 양이 크다. 자리마다의 손익과 그 양이 정확한 계산과 맞아야 한다.
 #[test]
 fn three_seats_match_the_exact_values() {
-    let game = table(3, RivalOverlap::Excluded);
+    matches_the_exact_values(ThreeWayFavorite::LastToAct);
+}
+
+#[test]
+fn three_seats_match_when_the_raiser_keeps_the_full_equity() {
+    matches_the_exact_values(ThreeWayFavorite::Raiser);
+}
+
+fn matches_the_exact_values(favorite: ThreeWayFavorite) {
+    let game = table_favoring(favorite, 3, RivalOverlap::Excluded);
     let strategy = rough_strategy(&game, 4);
     let exact = game.evaluate(&strategy).unwrap();
     let config = TableTrialConfig {

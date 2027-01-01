@@ -28,7 +28,7 @@ use crate::preflop::FlopValueTable;
 use crate::spot::SpotConfig;
 use crate::table_game::{
     RivalOverlap, TableFlop, TableFlopReach, TableGame, TableModel, TableSolution, TableStart,
-    TableValues,
+    TableValues, ThreeWayFavorite,
 };
 use crate::three_way::ThreeWayEquities;
 
@@ -39,6 +39,8 @@ pub struct TableIterationConfig {
     pub players: usize,
     /// 셋이 플랍을 볼 때의 보정값. [`TableModel::three_way_factor`]다.
     pub three_way_factor: f64,
+    /// 셋이 플랍을 볼 때 승률을 그대로 쓰는 사람. [`TableModel::three_way_favorite`]다.
+    pub three_way_favorite: ThreeWayFavorite,
     /// 셋이 앉았을 때만 고른다. [`TableModel::overlap`]이다.
     pub overlap: RivalOverlap,
     /// 처음에 어떤 전략에서 시작할지. 셋부터는 답이 하나라는 보장이 없어, 바꿔 풀어도 같은지 본다.
@@ -59,6 +61,7 @@ impl Default for TableIterationConfig {
         TableIterationConfig {
             players: 0,
             three_way_factor: model.three_way_factor,
+            three_way_favorite: model.three_way_favorite,
             overlap: model.overlap,
             start: TableStart::Fold,
             min_flop_reach: 0.001,
@@ -143,6 +146,7 @@ impl TableIterationConfig {
             let model = TableModel {
                 oop_factor: *oop_factor,
                 three_way_factor: self.three_way_factor,
+                three_way_favorite: self.three_way_favorite,
                 overlap: self.overlap,
             };
             TableGame::many(self.players, *starting_stack, actions, &model, equities)

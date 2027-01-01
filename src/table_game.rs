@@ -168,6 +168,8 @@ pub struct TableGame {
     decisions: Vec<TableDecision>,
     next: Vec<Vec<Next>>,
     ends: Vec<TableEnd>,
+    /// 끝나는 곳마다, 셋이 플랍을 볼 때 승률을 그대로 쓰는 자리. 셋 모두 그대로 쓰면 `None`이다.
+    favorites: Vec<Option<Index>>,
     flops: Vec<TableFlop>,
     shares: Shares,
     /// 끝나는 곳마다, 플랍을 풀어 구한 몫. 없으면 `shares.flop`으로 어림한다. 순서도 그것과 같다.
@@ -184,13 +186,24 @@ pub enum RivalOverlap {
     Ignored,
 }
 
+/// 셋이 플랍을 볼 때 누구의 승률을 그대로 쓸지. 나머지의 승률에는 [`TableModel::three_way_factor`]를 곱한다.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThreeWayFavorite {
+    /// 플랍부터 맨 나중에 행동하는 사람.
+    LastToAct,
+    /// 마지막으로 레이즈한 사람.
+    Raiser,
+}
+
 /// 셋 이상이 앉은 게임에서 어림하는 것들.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct TableModel {
     /// 둘이 플랍을 볼 때, 먼저 행동하는 자리의 승률에 곱하는 수.
     pub oop_factor: f64,
-    /// 셋이 플랍을 볼 때, 맨 나중에 행동하는 자리가 아니면 승률에 곱하는 수.
+    /// 셋이 플랍을 볼 때, 승률을 그대로 쓰는 사람을 뺀 둘의 승률에 곱하는 수.
     pub three_way_factor: f64,
+    /// 셋이 플랍을 볼 때 승률을 그대로 쓰는 사람.
+    pub three_way_favorite: ThreeWayFavorite,
     /// 셋이 앉은 게임에서만 고른다. 넷부터는 언제나 [`RivalOverlap::Ignored`]다.
     pub overlap: RivalOverlap,
 }
@@ -200,6 +213,7 @@ impl Default for TableModel {
         TableModel {
             oop_factor: PreflopGame::DEFAULT_OOP_FACTOR,
             three_way_factor: PreflopGame::DEFAULT_OOP_FACTOR,
+            three_way_favorite: ThreeWayFavorite::LastToAct,
             overlap: RivalOverlap::Excluded,
         }
     }
@@ -223,7 +237,7 @@ struct ThreeWayShares {
     deals: Cube,
     /// 셋이 남았을 때의 몫에 `deals`를 곱한 것.
     all_in: Cube,
-    /// 자기, 앞자리 상대, 뒷자리 상대가 플랍에서 맨 나중에 행동할 때.
+    /// 플랍에서 자기, 앞자리 상대, 뒷자리 상대의 승률만 그대로 쓸 때.
     flop: [Cube; 3],
     /// 상대끼리의 겹침까지 뺐는지. 그러면 폴드한 상대도 `deals`로 센다.
     exact: bool,
@@ -339,11 +353,13 @@ impl TableGame {
             decisions: Vec::new(),
             next: Vec::new(),
             ends: Vec::new(),
+            favorites: Vec::new(),
             flops: Vec::new(),
             shares: Shares::new(seats, oop_factor, three),
             solved: Vec::new(),
         };
-        game.grow(Hand::deal(seats), starting_stack, actions);
+        let favorite = three.map(|(_, model)| model.three_way_favorite);
+        game.grow(Hand::deal(seats), starting_stack, actions, favorite);
         game.solved = vec![None; game.ends.len()];
         Ok(game)
     }
@@ -431,7 +447,13 @@ impl TableGame {
     }
 
     /// `hand`에서 이어지는 트리를 붙인다.
-    fn grow(&mut self, hand: Hand, stack: f64, actions: &PreflopActions) -> Next {
+    fn grow(
+        &mut self,
+        hand: Hand,
+        stack: f64,
+        actions: &PreflopActions,
+        favorite: Option<ThreeWayFavorite>,
+    ) -> Next {
         let left: Vec<Seat> = hand.left().map(|index| self.seats[index]).collect();
         let Some(&index) = hand.waiting.front().filter(|_| left.len() > 1) else {
             if let ([first, second], true) = (&left[..], hand.stage != Stage::AllIn) {
@@ -457,6 +479,14 @@ impl TableGame {
                     }),
                 });
             }
+            let three_see_flop = left.len() == 3 && hand.stage != Stage::AllIn;
+            self.favorites.push(match favorite {
+                Some(ThreeWayFavorite::LastToAct) if three_see_flop => hand
+                    .left()
+                    .max_by_key(|&index| flop_order(self.seats, self.seats[index])),
+                Some(ThreeWayFavorite::Raiser) if three_see_flop => hand.raiser,
+                _ => None,
+            });
             self.ends.push(TableEnd {
                 path: hand.path,
                 put: hand.put,
@@ -468,7 +498,8 @@ impl TableGame {
         let seat = self.seats[index];
         let options = hand.options(seat, stack, actions);
         if options == [PreflopAction::Fold] {
-            return self.grow(hand.after(PreflopAction::Fold, stack), stack, actions);
+            let hand = hand.after(PreflopAction::Fold, stack);
+            return self.grow(hand, stack, actions, favorite);
         }
         let decision = self.decisions.len();
         self.decisions.push(TableDecision {
@@ -479,7 +510,7 @@ impl TableGame {
         });
         self.next.push(Vec::new());
         for action in options {
-            let next = self.grow(hand.after(action, stack), stack, actions);
+            let next = self.grow(hand.after(action, stack), stack, actions, favorite);
             self.next[decision].push(next);
         }
         Next::Decision(decision)
@@ -745,10 +776,10 @@ impl ThreeWayShares {
         };
         ThreeWayShares {
             all_in: table([1.0; 3]),
-            flop: array::from_fn(|last| {
+            flop: array::from_fn(|favorite| {
                 table(array::from_fn(
                     |index| {
-                        if index == last { 1.0 } else { factor }
+                        if index == favorite { 1.0 } else { factor }
                     },
                 ))
             }),
@@ -799,17 +830,22 @@ impl ThreeWayShares {
         )
     }
 
-    /// 두 상대와 셋이 남았을 때 얻는 몫. 상대들의 도달 확률로 가중한다. `last`는 플랍에서 맨 나중에 행동하는
-    /// 사람(자기, 앞자리 상대, 뒷자리 상대)이고, 올인했으면 `None`이다.
-    fn shares_of_two(&self, last: Option<usize>, [first, second]: [&PerClass; 2]) -> PerClass {
+    /// 셋이 남았을 때의 몫. `favorite`은 [`shares_of_two`](ThreeWayShares::shares_of_two)와 같다.
+    fn shares(&self, favorite: Option<usize>) -> &Cube {
+        favorite.map_or(&self.all_in, |at| &self.flop[at])
+    }
+
+    /// 두 상대와 셋이 남았을 때 얻는 몫. 상대들의 도달 확률로 가중한다. `favorite`은 승률을 그대로
+    /// 쓰는 사람(자기, 앞자리 상대, 뒷자리 상대)이고, 올인했으면 `None`이다.
+    fn shares_of_two(&self, favorite: Option<usize>, [first, second]: [&PerClass; 2]) -> PerClass {
         let held = |reach: &PerClass| reach.iter().filter(|&&chance| chance > 0.0).count();
         // 두 상대를 바꿔 불러도 같다. 드는 클래스가 적은 쪽을 바깥에서 돌면 빨리 끝난다.
-        let (outer, inner, last) = if held(second) < held(first) {
-            (second, first, last.map(|last| [0, 2, 1][last]))
+        let (outer, inner, favorite) = if held(second) < held(first) {
+            (second, first, favorite.map(|at| [0, 2, 1][at]))
         } else {
-            (first, second, last)
+            (first, second, favorite)
         };
-        let shares = last.map_or(&self.all_in, |last| &self.flop[last]);
+        let shares = self.shares(favorite);
         ThreeWayShares::total(
             outer,
             |own, class, reach, cells| {
@@ -993,6 +1029,12 @@ impl TableGame {
         }
     }
 
+    /// 셋이 남은 `end`에서 승률을 그대로 쓰는 사람이 `players`의 몇 번째인지. 셋 모두 그대로 쓰면 `None`이다.
+    fn favorite(&self, end: usize, players: [Index; 3]) -> Option<usize> {
+        let favorite = self.favorites[end]?;
+        players.iter().position(|&index| index == favorite)
+    }
+
     /// 끝난 곳의 값. 상대들의 도달 확률로 가중한 손익이다.
     fn settle(&self, at: usize, hero: Index, path: &Path, rare: f64) -> PerClass {
         let end = &self.ends[at];
@@ -1030,19 +1072,13 @@ impl TableGame {
             }
             [first, second] => {
                 let three = self.shares.three.as_ref().expect("셋이 앉았다");
-                let order = |index: Index| flop_order(self.seats, self.seats[index]);
                 if self.is_rare(hero, path, rare) {
                     return self.lose(put, hero, path);
                 }
-                let last = [hero, first, second]
-                    .into_iter()
-                    .enumerate()
-                    .max_by_key(|&(_, index)| order(index))
-                    .map(|(position, _)| position)
-                    .filter(|_| !end.all_in);
+                let favorite = self.favorite(at, [hero, first, second]);
                 let rivals = [&path.reach[first], &path.reach[second]];
                 let folds = self.all_come(folded.into_iter(), path);
-                let mut out = product(&three.shares_of_two(last, rivals), &folds);
+                let mut out = product(&three.shares_of_two(favorite, rivals), &folds);
                 for (out, come) in out.iter_mut().zip(self.arrive(hero, path)) {
                     *out = pot * *out - put * come;
                 }

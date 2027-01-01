@@ -3,11 +3,14 @@
 //!
 //! - `--start allin`: 거의 언제나 올인하는 전략에서 시작한다. 출발점이 달라도 답이 같은지 볼 때 쓴다.
 //!   생략하면 거의 언제나 폴드하는 데서 시작한다.
+//! - `--favor-raiser <수>`: 셋이 플랍을 볼 때, 맨 나중에 행동하는 사람이 아니라 마지막으로 레이즈한 사람의
+//!   승률을 그대로 쓰고 나머지 둘의 승률에 이 수를 곱한다.
 //! - `--few`: 끝까지 도는지만 보는 짧은 시험. 플랍을 바퀴마다 두 개, 확인에 세 개만 푼다. 답은 쓰지 않는다.
 //! - `--threads <수>`: 플랍 풀이에 쓸 스레드 수.
 //!
 //! 진행은 표준 출력에 한 줄에 하나씩 JSON으로 적는다. 결과는 저장 폴더의 `result.json`이다. 멈췄다가 같은
-//! 명령으로 다시 부르면 이어서 한다. 출발점을 바꿀 때는 저장 폴더도 바꾼다.
+//! 명령으로 다시 부르면 이어서 한다. 출발점이나 셋이 플랍을 볼 때의 어림을
+//! 바꿀 때는 저장 폴더도 바꾼다.
 
 use std::error::Error;
 use std::iter;
@@ -17,7 +20,7 @@ use std::time::Instant;
 use gto_solver::{
     Card, FlopBatch, IterationEvent, RepresentativeFlop, TableGame, TableIterationConfig,
     TableIterationEvent, TableIterationReport, TableRoundReport, TableStart, TableTrialConfig,
-    ThreeWayEquities, iterate_table, peak_memory_bytes, solve_flop,
+    ThreeWayEquities, ThreeWayFavorite, iterate_table, peak_memory_bytes, solve_flop,
 };
 use serde_json::{Value, json};
 
@@ -32,7 +35,7 @@ const SHOWN_REACH: f64 = 1e-7;
 const DEALS: u64 = 4_000_000;
 
 const USAGE: &str = "사용법: table_iteration <승률표 파일> <사람 수> <시작 스택(bb)> <저장 폴더> \
-                     [--start allin] [--few] [--threads <수>]";
+                     [--start allin] [--favor-raiser <수>] [--few] [--threads <수>]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +52,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         match option.as_str() {
             "--start" if options.next().is_some_and(|start| start == "allin") => {
                 config.start = TableStart::AllIn;
+            }
+            "--favor-raiser" => {
+                config.three_way_favorite = ThreeWayFavorite::Raiser;
+                config.three_way_factor = options.next().ok_or(USAGE)?.parse()?;
             }
             "--few" => {
                 config.common.flops = few(&config.common.flops, 2);
@@ -278,6 +285,10 @@ fn result(
         "start": if config.start == TableStart::AllIn { "allin" } else { "fold" },
         "flops_per_round": config.common.flops.len(),
         "three_way_factor": config.three_way_factor,
+        "three_way_favorite": match config.three_way_favorite {
+            ThreeWayFavorite::LastToAct => "last",
+            ThreeWayFavorite::Raiser => "raiser",
+        },
         "seats": game.seats().iter().map(ToString::to_string).collect::<Vec<_>>(),
         "converged": report.converged,
         "rough_rounds": report.rough_rounds.iter().map(round_json).collect::<Vec<_>>(),
