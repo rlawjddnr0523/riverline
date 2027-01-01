@@ -277,7 +277,7 @@ MacBook Pro M3 Pro의 CPU로 풀었다(`596edee`). 바퀴마다의 평균 EV 변
 - 이 모양이 맞다면, 10bb 전략이 혼자 바꿔 더 벌 수 있는 양은 콜한 사람의 보정값이 0.6일 때 0.0088bb, 0.68일 때 0.0052bb, 0.75일 때 0.0040bb다. SB가 콜했을 때의 값만 0.53으로 더 낮추고 나머지를 0.69로 두면 0.0067bb다. 모두 기준 0.02bb 안이라, **0.85가 틀렸더라도 10bb 전략은 크게 손해 보지 않는다.**
 - 다만 전략의 모양은 조금 달라질 수 있다. 0.68이 맞다면 앞자리에서는 2bb 레이즈를 더 자주 하고, 앞자리의 레이즈를 만난 BTN은 콜을 하지 않는 쪽이 조금 더 번다.
 
-시험 코드는 `claude/three-way-flop-trial` 브랜치의 `examples/three_way_flop.rs`에 있다. 25bb와 40bb에서 쓸 보정값은 [#43](https://github.com/rlawjddnr0523/riverline/issues/43)에서 정한다.
+시험 코드는 `claude/three-way-flop-trial` 브랜치의 `examples/three_way_flop.rs`에 있다. 25bb와 40bb는 2027-01-01에 레이즈한 사람을 1, 나머지를 0.7로 두기로 정했다. 근거는 [9인 계획](phase3-nine-handed-plan.md#2540bb에서-셋이-볼-때의-보정값)에 있다.
 
 ## 9인의 기준 1: 올인·폴드만 허용한 답
 

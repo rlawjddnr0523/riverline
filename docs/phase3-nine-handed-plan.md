@@ -123,7 +123,7 @@ cargo run --release --example table_iteration -- <세 명의 승률표 파일> <
 
 ## 25·40bb에서 셋이 볼 때의 보정값
 
-[#43](https://github.com/rlawjddnr0523/riverline/issues/43)의 근거다. **어느 방법을 쓸지는 아직 정하지 않았다.**
+[#43](https://github.com/rlawjddnr0523/riverline/issues/43)의 근거다. **2027-01-01에 사용자가 아래의 추천대로 정했다.**
 
 ### 직접 풀어 잰 값
 
@@ -164,7 +164,13 @@ cargo run --release --example table_iteration -- <세 명의 승률표 파일> <
 
 **추천**: 25·40bb는 레이즈한 사람의 승률을 그대로 쓰고 나머지 둘의 승률에 0.7을 곱한다. 10bb는 잰 값이 맞더라도 0.85로 만든 전략이 기준 안이라 다시 만들지 않는다. 15bb는 SB의 값이 0.51~0.54로 이 표에서 잰 0.6보다 낮아, 구한 전략에 그 값을 넣어 다시 잰 뒤에 정한다.
 
-시험 코드는 `claude/three-way-flop-trial` 브랜치의 `examples/three_way_flop.rs`와 `examples/three_way_spots.rs`에 있다. 되풀이에서 바꾼 방법을 고르는 옵션은 `claude/three-way-favor-raiser` 브랜치에 있다.
+시험 코드는 `claude/three-way-flop-trial` 브랜치의 `examples/three_way_flop.rs`와 `examples/three_way_spots.rs`에 있다. 되풀이에서 바꾼 방법을 고르는 옵션은 `--favor-raiser <나머지 둘의 보정값>`이다. 25·40bb는 이렇게 만든다.
+
+```
+cargo run --release --example table_iteration -- <세 명의 승률표 파일> 9 25 <저장 폴더> --favor-raiser 0.7
+```
+
+결과 파일의 `three_way_favorite`에 쓴 방법(`last` 또는 `raiser`)이, `three_way_factor`에 보정값이 적힌다.
 
 ## 안 바뀐 플랍 건너뛰기
 
@@ -189,5 +195,6 @@ cargo run --release --example table_iteration -- <세 명의 승률표 파일> <
 
 1. **합격 기준**: 위의 다섯 가지
 2. **세 명이 플랍을 볼 때의 보정값**: 0.85로 10·15bb부터 만들고, 25·40bb는 보정값의 근거를 찾은 뒤에 확정한다. 10·15bb는 0.7에서 1.0 사이의 어느 값으로 풀어도 0.009bb를 넘게 잃지 않았다. 25bb는 0.0154bb, 40bb는 0.0319bb까지 잃을 수 있어, 값이 틀리면 합격 기준을 못 맞춘다
+   - **2027-01-01에 25·40bb의 방법을 정했다**: 마지막으로 레이즈한 사람은 승률 그대로, 나머지 둘은 0.7을 곱한다. 근거는 위의 "25·40bb에서 셋이 볼 때의 보정값"에 있다
 3. **거의 오지 않는 상황의 기준**: 핸드 1,000번에 1번. 이 기준이면 풀 상황이 스택마다 5~22가지로 준다
 4. **어디서 돌릴지**: 긴 계산은 Windows 그래픽카드에서 하고, 소음 때문에 밤에는 돌리지 않는다
