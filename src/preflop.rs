@@ -407,6 +407,8 @@ pub enum PreflopError {
     InvalidOopFactor(f64),
     /// 앉은 사람 수가 3~9명이 아니다.
     InvalidPlayers(usize),
+    /// 앤티가 음수이거나, 내고 나면 빅 블라인드를 낼 수 없다.
+    InvalidAnte(f64),
     /// 테이블 게임의 플랍 가치표에 유한하지 않은 값이 있다.
     InvalidTableFlopValue {
         path: String,
@@ -452,6 +454,10 @@ impl fmt::Display for PreflopError {
             PreflopError::InvalidPlayers(value) => {
                 write!(f, "앉은 사람 수는 3~9명이어야 합니다: {value}")
             }
+            PreflopError::InvalidAnte(value) => write!(
+                f,
+                "앤티는 0bb 이상이고, 내고도 빅 블라인드만큼은 남아야 합니다: {value}"
+            ),
             PreflopError::InvalidTableFlopValue { path, ip, oop } => write!(
                 f,
                 "{path} 플랍의 가치표에 유한하지 않은 값이 있습니다: IP {ip}, OOP {oop}"

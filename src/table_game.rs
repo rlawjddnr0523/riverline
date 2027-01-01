@@ -116,7 +116,8 @@ pub struct TableDecision {
 #[derive(Clone, PartialEq, Debug)]
 pub struct TableEnd {
     pub path: String,
-    /// 자리마다 낸 칩(bb). 순서는 [`TableGame::seats`]다.
+    /// 자리마다 낸 칩(bb). 순서는 [`TableGame::seats`]다. 앤티도 들어 있고, 올인을 아무도 다 받지 못해
+    /// 돌려받은 칩은 빠져 있다.
     pub put: Vec<f64>,
     /// 폴드하지 않은 자리. 하나뿐이면 그 자리가 팟을 가져간다.
     pub left: Vec<Seat>,
@@ -174,6 +175,8 @@ pub struct TableGame {
     shares: Shares,
     /// 끝나는 곳마다, 플랍을 풀어 구한 몫. 없으면 `shares.flop`으로 어림한다. 순서도 그것과 같다.
     solved: Vec<Option<[Matrix; 2]>>,
+    /// BB가 블라인드와 따로 낸 앤티(bb).
+    ante: f64,
 }
 
 /// 두 상대가 같은 카드를 드는, 있을 수 없는 경우를 어떻게 할지.
@@ -335,6 +338,38 @@ impl TableGame {
         TableGame::new(seats, starting_stack, actions, model.oop_factor, three)
     }
 
+    /// 올인과 폴드만 하는 3~9명의 게임. BB는 블라인드와 따로 `ante`를 내고 시작하고, 그만큼 적게 걸 수 있다.
+    /// 그래서 BB와 다른 두 명이 올인하면 그 둘끼리만 겨루는 사이드 팟이 생긴다.
+    pub fn all_in_or_fold(
+        players: usize,
+        starting_stack: f64,
+        ante: f64,
+        equities: &ThreeWayEquities,
+    ) -> Result<TableGame, PreflopError> {
+        let actions = PreflopActions::all_in_or_fold();
+        let model = TableModel::default();
+        let mut game = TableGame::many(players, starting_stack, &actions, &model, equities)?;
+        if !(0.0..=starting_stack - BIG_BLIND).contains(&ante) {
+            return Err(PreflopError::InvalidAnte(ante));
+        }
+        let bb = game.index(Seat::Bb);
+        for decision in &mut game.decisions {
+            decision.put[bb] += ante;
+        }
+        for end in &mut game.ends {
+            if !end.left.contains(&Seat::Bb) || end.left.len() == 1 {
+                end.put[bb] += ante;
+            } else if end.left.len() == 2 {
+                // BB가 따라올 수 없는 만큼은 올인한 사람이 돌려받는다.
+                let shover = end.left.iter().find(|&&seat| seat != Seat::Bb);
+                let shover = game.seats.iter().position(|seat| Some(seat) == shover);
+                end.put[shover.expect("BB의 상대가 있다")] -= ante;
+            }
+        }
+        game.ante = ante;
+        Ok(game)
+    }
+
     fn new(
         seats: &'static [Seat],
         starting_stack: f64,
@@ -357,6 +392,7 @@ impl TableGame {
             flops: Vec::new(),
             shares: Shares::new(seats, oop_factor, three),
             solved: Vec::new(),
+            ante: 0.0,
         };
         let favorite = three.map(|(_, model)| model.three_way_favorite);
         game.grow(Hand::deal(seats), starting_stack, actions, favorite);
@@ -1035,6 +1071,34 @@ impl TableGame {
         players.iter().position(|&index| index == favorite)
     }
 
+    /// 앤티를 내서 남보다 적게 걸 수 있는 자리인지.
+    fn is_short(&self, seat: Index) -> bool {
+        self.ante > 0.0 && self.seats[seat] == Seat::Bb
+    }
+
+    /// `rival`과 `others`가 모두 여기까지 올 확률에 `value(자기 클래스, rival의 클래스)`를 곱한 합.
+    fn against(
+        &self,
+        rival: Index,
+        others: &[Index],
+        path: &Path,
+        value: impl Fn(usize, usize) -> f64 + Sync,
+    ) -> PerClass {
+        if let Some(three) = self.exact() {
+            return three.versus_one(&path.reach[others[0]], &path.reach[rival], value);
+        }
+        let mut out = [0.0; CLASSES];
+        let deals = &self.shares.deals;
+        for ((class, &chance), deals) in path.reach[rival].iter().enumerate().zip(deals) {
+            if chance > 0.0 {
+                for (own, out) in out.iter_mut().enumerate() {
+                    *out += chance * deals[own] * value(own, class);
+                }
+            }
+        }
+        product(&out, &self.all_come(others.iter().copied(), path))
+    }
+
     /// 끝난 곳의 값. 상대들의 도달 확률로 가중한 손익이다.
     fn settle(&self, at: usize, hero: Index, path: &Path, rare: f64) -> PerClass {
         let end = &self.ends[at];
@@ -1053,34 +1117,37 @@ impl TableGame {
         };
         match playing[..] {
             [] => self.arrive(hero, path).map(|chance| (pot - put) * chance),
-            [rival] => {
-                let value = versus(rival);
-                if let Some(three) = self.exact() {
-                    let folded = &path.reach[folded[0]];
-                    return three.versus_one(folded, &path.reach[rival], value);
-                }
-                let mut out = [0.0; CLASSES];
-                let deals = &self.shares.deals;
-                for ((class, &chance), deals) in path.reach[rival].iter().enumerate().zip(deals) {
-                    if chance > 0.0 {
-                        for (own, out) in out.iter_mut().enumerate() {
-                            *out += chance * deals[own] * value(own, class);
-                        }
-                    }
-                }
-                product(&out, &self.all_come(folded.into_iter(), path))
-            }
+            [rival] => self.against(rival, &folded, path, versus(rival)),
             [first, second] => {
                 let three = self.shares.three.as_ref().expect("셋이 앉았다");
                 if self.is_rare(hero, path, rare) {
                     return self.lose(put, hero, path);
                 }
+                // BB의 앤티만큼은 나머지 둘이 더 걸었다.
+                let bb = [first, second]
+                    .into_iter()
+                    .find(|&rival| self.is_short(rival));
+                let side = if bb.is_some() || self.is_short(hero) {
+                    2.0 * self.ante
+                } else {
+                    0.0
+                };
                 let favorite = self.favorite(at, [hero, first, second]);
                 let rivals = [&path.reach[first], &path.reach[second]];
-                let folds = self.all_come(folded.into_iter(), path);
+                let folds = self.all_come(folded.iter().copied(), path);
                 let mut out = product(&three.shares_of_two(favorite, rivals), &folds);
                 for (out, come) in out.iter_mut().zip(self.arrive(hero, path)) {
-                    *out = pot * *out - put * come;
+                    *out = (pot - side) * *out - put * come;
+                }
+                if let Some(bb) = bb {
+                    let rival = first + second - bb;
+                    let others: Vec<Index> = folded.iter().copied().chain([bb]).collect();
+                    let shares = self.versus_shares(at, hero, rival);
+                    let won =
+                        self.against(rival, &others, path, |own, class| side * shares[class][own]);
+                    for (out, won) in out.iter_mut().zip(won) {
+                        *out += won;
+                    }
                 }
                 out
             }

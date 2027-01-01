@@ -4,9 +4,9 @@
 //! 바꿔 읽으면 여기서 드러난다.
 
 use gto_solver::{
-    CardSet, Combo, HandClass, PreflopActions, PreflopGame, PreflopStrategy, RivalOverlap, Seat,
-    TableEnd, TableGame, TableModel, TableSolveConfig, ThreeWayEquities, ThreeWayFavorite,
-    all_in_matchup,
+    CardSet, Combo, HandClass, PreflopActions, PreflopError, PreflopGame, PreflopStrategy,
+    RivalOverlap, Seat, TableEnd, TableGame, TableModel, TableSolveConfig, ThreeWayEquities,
+    ThreeWayFavorite, all_in_matchup,
 };
 use rayon::prelude::*;
 
@@ -325,4 +325,130 @@ fn sum_over_players_left(
             dealt * plays[hero][own] * folds * value
         })
         .sum()
+}
+
+/// BB가 앤티를 내면 팟이 그만큼 커지고 BB는 그만큼 적게 건다. 사람마다 건 칩을 크기대로 나눈 팟을 하나하나
+/// 나눠 준 값과 비교한다.
+#[test]
+fn a_big_blind_ante_matches_pots_split_by_hand() {
+    let (stack, ante) = (6.0, 1.5);
+    let equities = odd_equities();
+    for players in [3, 4] {
+        let game = TableGame::all_in_or_fold(players, stack, ante, &equities).unwrap();
+        let config = TableSolveConfig {
+            target_gain_bb: 0.0,
+            max_iterations: 2,
+            ..TableSolveConfig::default()
+        };
+        let solution = game.solve(&config).unwrap();
+        let triples = (players == 3).then(|| deals(RivalOverlap::Excluded));
+        let pairs = deals(RivalOverlap::Ignored);
+        let bb = players - 1;
+        let mut expected = vec![0.0; players];
+        for end in game.ends() {
+            let plays = plays(&game, &solution.strategy, end);
+            let left: Vec<usize> = (0..players)
+                .filter(|&at| end.left.contains(&game.seats()[at]))
+                .collect();
+            // 올인한 사람이 건 칩. 폴드한 사람은 블라인드만 냈고, 앤티는 따로다.
+            let bet: Vec<f64> = (0..players)
+                .map(|at| match at {
+                    _ if left.contains(&at) && left.len() > 1 => {
+                        stack - if at == bb { ante } else { 0.0 }
+                    }
+                    _ if at == bb => 1.0,
+                    _ if at + 1 == bb => 0.5,
+                    _ => 0.0,
+                })
+                .collect();
+            for (hero, expected) in expected.iter_mut().enumerate() {
+                let paid = bet[hero] + if hero == bb { ante } else { 0.0 };
+                *expected += (0..CLASSES)
+                    .into_par_iter()
+                    .map(|own| {
+                        // 나머지 사람의 클래스를 모두 넣어 본다. 폴드한 사람이 둘이면 뒤의 사람은 따로 곱한다.
+                        let mut rivals: Vec<usize> =
+                            (0..players).filter(|&at| at != hero).collect();
+                        rivals.sort_by_key(|at| !left.contains(at));
+                        let (a, b) = (rivals[0], rivals[1]);
+                        let chance = |class: usize| pairs[own][class].iter().sum::<f64>();
+                        let come = |at: &usize| -> f64 {
+                            (0..CLASSES)
+                                .map(|class| chance(class) * plays[*at][class])
+                                .sum()
+                        };
+                        let rest: f64 = rivals[2..].iter().map(come).product();
+                        let deal = triples.as_ref().unwrap_or(&pairs);
+                        let mut total = 0.0;
+                        for x in 0..CLASSES {
+                            for y in 0..CLASSES {
+                                let hands = [(hero, own), (a, x), (b, y)];
+                                let won = won_by_first(game.seats(), end, hands, &left, &bet, ante);
+                                total += deal[own][x][y] * plays[a][x] * plays[b][y] * (won - paid);
+                            }
+                        }
+                        let dealt = HandClass::from_index(own).unwrap().combo_count() as f64;
+                        dealt / 1_326.0 * plays[hero][own] * total * rest
+                    })
+                    .sum::<f64>();
+            }
+        }
+        for (ours, expected) in solution.values.average_evs.iter().zip(&expected) {
+            assert!(
+                (ours - expected).abs() < 1e-5,
+                "{players}: {ours} {expected}"
+            );
+        }
+    }
+    for ante in [-0.1, 5.5, f64::NAN] {
+        assert!(matches!(
+            TableGame::all_in_or_fold(3, stack, ante, &equities),
+            Err(PreflopError::InvalidAnte(_))
+        ));
+    }
+}
+
+/// `hands`의 첫 사람이 받는 칩. 건 칩이 적은 사람까지의 팟부터 차례로, 그만큼 건 사람끼리 나눈다.
+fn won_by_first(
+    seats: &[Seat],
+    end: &TableEnd,
+    hands: [(usize, usize); 3],
+    left: &[usize],
+    bet: &[f64],
+    ante: f64,
+) -> f64 {
+    let hero = hands[0].0;
+    if !left.contains(&hero) {
+        return 0.0;
+    }
+    let mut levels: Vec<f64> = left.iter().map(|&at| bet[at]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    let (mut won, mut below) = (0.0, 0.0);
+    for (step, &level) in levels.iter().enumerate() {
+        let mut pot: f64 = bet.iter().map(|bet| bet.min(level) - bet.min(below)).sum();
+        if step == 0 {
+            pot += ante;
+        }
+        if step + 1 == levels.len() {
+            // 폴드한 사람의 블라인드가 마지막 팟보다 크더라도 남은 사람이 가져간다.
+            pot += bet.iter().map(|bet| bet - bet.min(level)).sum::<f64>();
+        }
+        let inside: Vec<(Seat, usize)> = hands
+            .iter()
+            .filter(|(at, _)| left.contains(at) && bet[*at] >= level)
+            .map(|&(at, class)| (seats[at], class))
+            .collect();
+        if bet[hero] >= level {
+            won += pot
+                * match inside[..] {
+                    [_] => 1.0,
+                    [own, rival] => two_way(end, own, rival),
+                    [own, a, b] => three_way(None, [own, a, b]),
+                    _ => unreachable!("셋까지만 남는다"),
+                };
+        }
+        below = level;
+    }
+    won
 }
