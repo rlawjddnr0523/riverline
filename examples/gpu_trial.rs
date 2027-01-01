@@ -4,12 +4,12 @@
 //! cargo run --release --features gpu --example gpu_trial -- solve-gpu base
 //! ```
 
-#[cfg(not(all(windows, feature = "gpu")))]
+#[cfg(not(all(any(windows, target_os = "macos"), feature = "gpu")))]
 fn main() {
-    eprintln!("Windows에서 --features gpu로 빌드해야 합니다");
+    eprintln!("Windows나 macOS에서 --features gpu로 빌드해야 합니다");
 }
 
-#[cfg(all(windows, feature = "gpu"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
 fn main() -> std::process::ExitCode {
     match trial::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -25,7 +25,7 @@ fn main() -> std::process::ExitCode {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[cfg(all(windows, feature = "gpu"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
 mod trial {
     use std::error::Error;
     use std::path::Path;

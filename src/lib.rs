@@ -14,7 +14,7 @@ mod flop_equity;
 mod flop_search;
 mod flop_store;
 mod flop_values;
-#[cfg(all(windows, feature = "gpu"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
 pub mod gpu;
 mod hand_class;
 mod iteration;
@@ -46,7 +46,7 @@ pub use flop_values::{
     DEFAULT_MIN_WEIGHT, FLOP_VALUE_MEMORY_LIMIT, FlopValueError, flop_value_spot,
 };
 pub use hand_class::{HandClass, ParseHandClassError};
-#[cfg(all(windows, feature = "gpu"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "gpu"))]
 pub use iteration::solve_flop_on_gpu;
 pub use iteration::{
     CheckReport, FlopBatch, FlopBatchReport, FlopSolver, IterationConfig, IterationError,
