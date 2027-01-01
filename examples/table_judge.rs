@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("factor", [folder]) => factor(&equities, Path::new(folder)),
         ("share", [folder]) => share(&equities, Path::new(folder)),
         ("raiser", [folder]) => raiser(&equities, Path::new(folder)),
+        ("resolve", [folder]) => resolve(&equities, Path::new(folder)),
         _ => Err(USAGE.into()),
     }
 }
@@ -262,6 +263,52 @@ fn raiser(equities: &ThreeWayEquities, folder: &Path) -> Result<(), Box<dyn Erro
                 100.0 * values.decisions[*index].reach,
                 parts.join(", ")
             );
+        }
+    }
+    Ok(())
+}
+
+/// 저장한 둘의 플랍 값은 그대로 두고, 셋의 플랍을 나누는 방법만 바꿔 프리플랍을 다시 푼다. 방법마다, 진짜
+/// 값이 다를 때 자리마다 얼마나 덜 버는지 잰다. 레인지가 바뀌면 둘의 플랍 값도 조금 달라지므로 어림이다.
+fn resolve(equities: &ThreeWayEquities, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let (result, mut config) = load(folder)?;
+    let mut old = config.game(equities)?;
+    let tables = saved_tables(&config, &old, &result, folder)?;
+    for (&flop, table) in &tables {
+        old.set_flop_values(flop, Some(table))?;
+    }
+    let first = strategy(&old, &result, config.common.temperature)?;
+    let pairs = [
+        (0.8, 0.8),
+        (0.7, 0.7),
+        (0.6, 0.6),
+        (0.53, 0.69),
+        (0.45, 0.6),
+    ];
+    let mut games = vec![("지금 방식".to_string(), old)];
+    for (sb, factor) in pairs {
+        config.three_way_factor = factor;
+        let mut game = config.game(equities)?;
+        game.favor_raiser_over_sb(sb, factor, equities);
+        for (&flop, table) in &tables {
+            game.set_flop_values(flop, Some(table))?;
+        }
+        games.push((format!("SB {sb}, 나머지 {factor}"), game));
+    }
+    for model in [None, Some(2), Some(4)] {
+        let (name, played) = match model {
+            None => ("저장된 전략", first.clone()),
+            Some(index) => {
+                let (name, game): &(String, TableGame) = &games[index];
+                let start = TableStart::Strategy(first.clone());
+                let solved = game.solve_smoothed(&start, config.common.temperature)?;
+                (name.as_str(), solved.strategy)
+            }
+        };
+        println!("== 푼 방법: {name}");
+        for (truth, game) in &games {
+            let gains = game.evaluate(&played)?.deviation_gains;
+            print_gains(&format!("사실은 {truth}"), game, &gains);
         }
     }
     Ok(())
