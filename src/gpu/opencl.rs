@@ -274,6 +274,11 @@ impl Device {
     /// 0으로 채운 버퍼.
     pub(crate) fn zeroed<T: Plain>(&self, len: usize) -> Result<Buffer<T>, ClError> {
         let buffer = self.buffer::<T>(len, 0)?;
+        // 맥의 clEnqueueFillBuffer는 성공했다고 답하고도 버퍼를 다 비우지 않을 때가 있다. 0을 직접 쓴다.
+        if cfg!(target_os = "macos") {
+            self.write_zeros(&buffer)?;
+            return Ok(buffer);
+        }
         let zero = 0u32;
         // SAFETY: 버퍼의 크기는 4의 배수이고 채우는 범위는 버퍼 전체다.
         check("clEnqueueFillBuffer", unsafe {
@@ -290,6 +295,28 @@ impl Device {
             )
         })?;
         Ok(buffer)
+    }
+
+    fn write_zeros<T: Plain>(&self, buffer: &Buffer<T>) -> Result<(), ClError> {
+        let zeros = vec![0u8; buffer.bytes().min(64 << 20)];
+        for offset in (0..buffer.bytes()).step_by(zeros.len()) {
+            let len = zeros.len().min(buffer.bytes() - offset);
+            // SAFETY: 쓰는 범위는 버퍼 안이고, `zeros`를 다 읽을 때까지 기다린다.
+            check("clEnqueueWriteBuffer", unsafe {
+                clEnqueueWriteBuffer(
+                    self.queue,
+                    buffer.object,
+                    1,
+                    offset,
+                    len,
+                    zeros.as_ptr().cast(),
+                    0,
+                    null(),
+                    null_mut(),
+                )
+            })?;
+        }
+        Ok(())
     }
 
     /// `data`를 담은 버퍼. 비어 있어도 만들 수 있게 한 칸은 잡는다.
