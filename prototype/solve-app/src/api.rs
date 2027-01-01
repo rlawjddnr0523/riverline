@@ -129,6 +129,14 @@ struct Kept {
     error: Option<String>,
 }
 
+/// 물음에 적힌 앤티(bb). 적지 않았으면 없는 것이다.
+fn ante_in(query: &str) -> Result<f64, Refusal> {
+    match parameter(query, "ante").unwrap_or_default().as_str() {
+        "" => Ok(0.0),
+        ante => Ok(ante.parse()?),
+    }
+}
+
 impl Api {
     /// 예상 메모리가 `memory_limit`바이트를 넘는 스팟은 풀지 않는다. 다 푼 판은 `library`에 저장하고, 연습에서 내린
     /// 결정은 `records`에 적는다.
@@ -164,6 +172,7 @@ impl Api {
             ("GET", "preflop") => self.preflop(query),
             ("GET", "charts") => Ok(self.charts.list()),
             ("GET", "chart") => self.chart(query),
+            ("GET", "all-in") => self.gains(query),
             ("GET", "library") => Ok(json!(self.library.list())),
             ("POST", "open") => self.open(body),
             ("POST", "delete") => self.delete(body),
@@ -413,12 +422,16 @@ impl Api {
     fn chart(&self, query: &str) -> Result<Value, Refusal> {
         let number = |name| parameter(query, name).unwrap_or_default();
         let (players, stack) = (number("players").parse()?, number("stack").parse()?);
-        let ante = match number("ante").as_str() {
-            "" => 0.0,
-            ante => ante.parse()?,
-        };
-        let chart = self.charts.at(players, stack, ante);
+        let chart = self.charts.at(players, stack, ante_in(query)?);
         chart.cloned().ok_or(Refusal("그런 표가 없습니다".into()))
+    }
+
+    /// 스택마다의 올인 손익.
+    fn gains(&self, query: &str) -> Result<Value, Refusal> {
+        let gains = self.charts.gains(ante_in(query)?);
+        let missing =
+            "계산기가 쓸 파일이 없습니다. 앱 폴더의 charts/all-in에 넣고 프로그램을 다시 켜 주세요";
+        gains.cloned().ok_or(Refusal(missing.into()))
     }
 
     /// 시작 레인지가 어림한 표에서 오는지.
@@ -1130,6 +1143,9 @@ mod tests {
         let folder = api.folder.join("charts");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("nine.json"), chart.to_string()).unwrap();
+        let gains = crate::charts::tests::gains(1.0);
+        std::fs::create_dir_all(folder.join("all-in")).unwrap();
+        std::fs::write(folder.join("all-in/1.json"), gains.to_string()).unwrap();
         api.api.charts = Charts::read(&folder).0;
         let listed = api.handle("GET", "charts", "", b"").body;
         assert_eq!(
@@ -1149,6 +1165,11 @@ mod tests {
             "",
         ] {
             assert_eq!(api.handle("GET", "chart", query, b"").status, 400);
+        }
+        let given = api.handle("GET", "all-in", "ante=1", b"");
+        assert_eq!((given.status, given.body), (200, gains));
+        for query in ["", "ante=0", "ante=x"] {
+            assert_eq!(api.handle("GET", "all-in", query, b"").status, 400);
         }
     }
 

@@ -24,7 +24,7 @@ struct Options {
     port: u16,
     memory_gb: f64,
     /// 앱의 파일을 두는 폴더. `library`에 푼 판, `preflop`에 엔진이 낸 프리플랍 결과, `charts`에 여러 명이 앉은
-    /// 테이블의 표, `records.jsonl`에 연습 기록이 있다.
+    /// 테이블의 표(그 안의 `all-in`에는 계산기가 쓰는 손익), `records.jsonl`에 연습 기록이 있다.
     data: PathBuf,
     /// 켜는 대신, 여러 명 연습 화면을 표와 함께 이 파일 하나로 묶는다. 이 컴퓨터가 아닌 곳에서도 열 수 있다.
     pack: Option<PathBuf>,

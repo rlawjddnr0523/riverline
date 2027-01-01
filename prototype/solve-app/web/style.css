@@ -166,6 +166,26 @@ tr.chosen th, tr.chosen td { background: var(--out); }
 .dealer { position: absolute; right: -7px; top: -7px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
   background: var(--ink); color: var(--bg); font: 700 11px/1 system-ui, sans-serif; }
 #answerMatrix { margin-top: 10px; }
+.calculating :is(#games, #stacks, #quizBox, #chartBox, #tableLimits), #body:not(.calculating) #calcBox { display: none; }
+#calcBox { margin-top: 12px; }
+.inputs h3 { font-size: 15px; margin: 16px 0 6px; }
+.inputs h3 small { color: var(--muted); font-weight: 400; }
+.inputs .note { margin: 6px 0 0; }
+.inputs .stacks button { background: var(--bg); }
+.inputs .stacks button[aria-pressed="true"] { background: var(--focus); border-color: var(--focus); color: var(--bg); }
+.inputs input { min-height: 44px; font-size: 17px; }
+.inputs #calcRivalBox { margin: 10px 0 0; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pair .field { margin: 0; min-width: 0; }
+#calcSize { color: var(--ink); font-weight: 700; }
+.ranks { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); max-width: 420px; }
+.ranks button { min-height: 44px; padding: 0; font-weight: 700; }
+#calcSuitBox { margin-top: 8px; }
+.result { position: sticky; bottom: 8px; margin-top: 12px; z-index: 2; border-color: var(--ink); }
+.result p { margin: 0; }
+.result .strong { display: flex; align-items: center; gap: 8px; font-size: 20px; }
+.result .dot { width: 16px; height: 16px; border-radius: 4px; }
+#calcMatrix { margin-top: 10px; }
 .limits { margin-top: 24px; }
 .limits ul { margin: 0; padding-left: 20px; color: var(--muted); }
 .limits li + li { margin-top: 4px; }

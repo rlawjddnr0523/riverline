@@ -14,7 +14,7 @@ const HEAD_LIMIT: u64 = 16 << 10;
 const BODY_LIMIT: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_secs(10);
 
-const PAGES: [(&str, &str, &str); 10] = [
+const PAGES: [(&str, &str, &str); 11] = [
     (
         "/",
         "text/html; charset=utf-8",
@@ -29,6 +29,11 @@ const PAGES: [(&str, &str, &str); 10] = [
         "/table.js",
         "text/javascript; charset=utf-8",
         include_str!("../web/table.js"),
+    ),
+    (
+        "/calc.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../web/calc.js"),
     ),
     (
         "/seats.js",

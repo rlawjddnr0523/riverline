@@ -29,6 +29,13 @@ cargo run --release --example table_judge -- <세 명의 승률표 파일> chart
 cargo run --release --example ante_chart -- <세 명의 승률표 파일> 9 10 1 <앱 폴더>/charts/9-10bb-ante.json
 ```
 
+`계산기`에서는 내 칩, 빅 블라인드, 카드, 자리, 앞에서 올인한 사람을 넣으면 올인(콜)과 폴드 가운데 무엇이 얼마나 나은지 바로 나온다. 25bb까지이고, 2명부터 9명까지 고를 수 있다. 스택마다 미리 푼 표에서 손익만 모은 파일을 앱 폴더의 `charts/all-in`에서 읽어 그 사이를 잇는다. 앤티마다 파일 하나다.
+
+```bash
+# 1bb 간격으로 푼 표들(ante_chart)을 묶는다
+cargo run --release --example all_in_gains -- <앱 폴더>/charts/all-in/1.json <앤티가 1bb인 표>...
+```
+
 `solve-app --pack 파일.html`은 이 화면과 표를 파일 하나로 묶는다. 서버 없이 휴대폰에서도 열 수 있고, 기록은 그 브라우저에만 남는다.
 
 ## 2명 플랍 전
@@ -58,7 +65,7 @@ cargo run --release --example ante_chart -- <세 명의 승률표 파일> 9 10 1
 | --- | --- |
 | `library/` | 다 푼 판 |
 | `preflop/` | 엔진이 낸 두 명의 플랍 전 결과. 직접 넣는다 |
-| `charts/` | 여러 명이 앉은 테이블의 표. 직접 넣는다 |
+| `charts/` | 여러 명이 앉은 테이블의 표. 직접 넣는다. 그 안의 `all-in/`에는 계산기가 읽는 손익을 둔다 |
 | `records.jsonl` | 연습에서 고른 것. 한 줄에 하나씩이다 |
 
 ## 코드
@@ -74,6 +81,7 @@ cargo run --release --example ante_chart -- <세 명의 승률표 파일> 9 10 1
 | `src/api.rs` | 화면의 JSON 요청을 작업대의 일로 바꾸기 |
 | `src/http.rs` | 이 컴퓨터의 브라우저만 상대하는 작은 서버. 앱에서는 필요 없어진다 |
 | `web/table.html`, `web/table.js` | 9명 연습 화면 |
+| `web/calc.js` | 그 화면의 올인 계산기 |
 | `web/seats.js` | 여러 명이 앉았을 때의 자리와 차례 |
 | `web/preflop.js` | 플랍 전 표와 맞혀 보기 화면 |
 | `web/practice.js` | 푼 판을 직접 쳐 보는 화면 |

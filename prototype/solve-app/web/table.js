@@ -347,8 +347,8 @@ function renderChart() {
 function renderMode() {
   $("quizBox").hidden = !quiz.on;
   $("chartBox").hidden = quiz.on;
-  $("toQuiz").setAttribute("aria-pressed", quiz.on);
-  $("toChart").setAttribute("aria-pressed", !quiz.on);
+  $("toQuiz").setAttribute("aria-pressed", quiz.on && !calc.open);
+  $("toChart").setAttribute("aria-pressed", !quiz.on && !calc.open);
 }
 
 /** `path`의 상황만 묻는다. */
@@ -420,7 +420,10 @@ const openTable = (...chosen) => showTable(...chosen).catch((error) => { $("abou
 function openAddress() {
   const [, players, stack, ante, path] = decodeURIComponent(location.hash)
     .match(/^#(\d+)-([\d.]+)(?:-([\d.]+))?:(.*)$/) ?? [];
-  if (players) return openTable({ players: Number(players), stack: Number(stack), ante: Number(ante ?? 0) }, path);
+  if (players) {
+    openCalc(false);
+    return openTable({ players: Number(players), stack: Number(stack), ante: Number(ante ?? 0) }, path);
+  }
   let last = null;
   try {
     last = JSON.parse(localStorage.getItem(LAST));
@@ -454,15 +457,23 @@ async function begin() {
     return option;
   }));
   $("toQuiz").onclick = () => {
+    openCalc(false);
     quiz.on = true;
     if (quiz.question) renderQuiz();
     else nextQuestion();
   };
-  $("toChart").onclick = () => (quiz.question ? showAnswer(quiz.question) : showAnswer(shown));
+  $("toChart").onclick = () => {
+    openCalc(false);
+    showAnswer(quiz.question ?? { path: shown.path, name: shown.hand });
+  };
+  beginCalc();
+  $("toCalc").onclick = () => { openCalc(true); renderMode(); };
   for (const id of ["scope", "seatScope", "hard"]) $(id).onchange = nextQuestion;
   $("situation").onchange = () => { shown.path = $("situation").value; renderChart(); };
   $("practiceHere").onclick = () => practiceOnly(shown.path);
   addEventListener("hashchange", openAddress);
   await openAddress();
+  openCalc(calc.open);
+  renderMode();
 }
 begin().catch((error) => { $("about").textContent = error.message; });

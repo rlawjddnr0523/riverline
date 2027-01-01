@@ -19,7 +19,7 @@
   <div class="stacks games" id="games" role="group" aria-label="앤티"></div>
   <div class="bar">
     <div class="stacks" id="stacks" role="group" aria-label="모두가 가진 칩"></div>
-    <div class="stacks" role="group" aria-label="볼 것"><button type="button" id="toQuiz">맞혀 보기</button><button type="button" id="toChart">표 보기</button></div>
+    <div class="stacks" role="group" aria-label="볼 것"><button type="button" id="toQuiz">맞혀 보기</button><button type="button" id="toChart">표 보기</button><button type="button" id="toCalc" aria-pressed="false">계산기</button></div>
   </div>
 
   <section id="quizBox">
@@ -71,7 +71,51 @@
     </div>
   </section>
 
-  <section class="panel limits">
+  <section id="calcBox">
+    <p class="about">지금 내 상황을 넣으면 올인(콜)과 폴드 가운데 무엇이 나은지 바로 나옵니다.</p>
+    <div class="layout">
+      <section>
+        <div class="panel inputs">
+          <div class="pair">
+            <label class="field wide">내 칩 <input id="calcChips" inputmode="numeric" autocomplete="off" placeholder="20000"></label>
+            <label class="field wide">빅 블라인드 <input id="calcBlind" inputmode="numeric" autocomplete="off" placeholder="2000"></label>
+          </div>
+          <p class="note">이번 판에 낸 블라인드와 앤티까지 더한 칩입니다. <span id="calcSize"></span></p>
+          <h3>내 카드</h3><div class="stacks ranks" id="calcRanks" role="group" aria-label="내 카드"></div>
+          <div id="calcSuitBox"><div class="stacks" id="calcSuit" role="group" aria-label="무늬"></div></div>
+          <h3>내 자리</h3><div class="stacks" id="calcSeat" role="group" aria-label="내 자리"></div>
+          <div id="calcShovedBox">
+            <h3>내 앞에서 올인한 사람 <small>(두 명까지)</small></h3><div class="stacks" id="calcShoved" role="group" aria-label="내 앞에서 올인한 사람"></div>
+            <p class="note">올인이 아니라 조금만 올린 사람이 있으면 이 계산기로는 답할 수 없습니다.</p>
+            <label class="field wide" id="calcRivalBox">올인한 사람의 칩 <input id="calcRival" inputmode="numeric" autocomplete="off" placeholder="비워 두면 나 이상으로 봅니다"></label>
+          </div>
+          <h3>테이블에 앉은 사람</h3><div class="stacks" id="calcPlayers" role="group" aria-label="테이블에 앉은 사람"></div>
+          <h3>앤티</h3><div class="stacks" id="calcAnte" role="group" aria-label="앤티"></div>
+        </div>
+        <div class="panel result" aria-live="polite">
+          <p class="strong"><span id="calcDot"></span><span id="calcTitle"></span></p>
+          <p id="calcText"></p>
+          <p class="note" id="calcGiven"></p>
+        </div>
+        <div id="calcNotes"></div>
+      </section>
+      <aside id="calcDetail">
+        <section class="panel"><h2>이 상황에서 들어가는 패</h2><p id="calcShare"></p><div id="calcMatrix"></div>
+          <p class="legend">위 오른쪽(s)은 무늬가 같은 패, 아래 왼쪽(o)은 다른 패입니다. 반만 칠한 칸은 어느 쪽이든 비슷한 패입니다. 칸을 누르면 그 패의 답이 나옵니다.</p></section>
+      </aside>
+    </div>
+    <section class="panel limits">
+      <h2>계산기를 쓸 때 알아 둘 점</h2>
+      <ul>
+        <li>모두가 나와 같은 칩을 가졌다고 봅니다. 뒤에 남은 사람들이 모두 나보다 적으면, 그중 가장 많은 사람의 칩을 내 칩에 적으세요.</li>
+        <li>앤티가 있으면 BB가 1bb를 한 번에 내는 것으로 봅니다.</li>
+        <li>칩을 얼마나 따는지만 봅니다. 상금 순위에 가까워진 막판에는 이보다 조심해서 콜하는 것이 맞습니다.</li>
+        <li>상대도 정답대로 친다고 봅니다. 사람들이 잘 접지 않는 자리라면 약한 패로 하는 올인은 덜 통합니다.</li>
+      </ul>
+    </section>
+  </section>
+
+  <section class="panel limits" id="tableLimits">
     <h2>이 표를 쓸 때 알아 둘 점</h2>
     <ul>
       <li id="anteLimit"></li>
@@ -102,6 +146,7 @@
 </main>
 <script src="common.js"></script>
 <script src="seats.js"></script>
+<script src="calc.js"></script>
 <script src="table.js"></script>
 </body>
 </html>
