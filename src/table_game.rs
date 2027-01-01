@@ -172,6 +172,12 @@ pub struct TableGame {
     shares: Shares,
     /// 끝나는 곳마다, 플랍을 풀어 구한 몫. 없으면 `shares.flop`으로 어림한다. 순서도 그것과 같다.
     solved: Vec<Option<[Matrix; 2]>>,
+    /// 시험: 끝나는 곳마다 마지막으로 레이즈한 사람.
+    raisers: Vec<Option<Index>>,
+    /// 시험: 셋이 플랍을 볼 때, 맨 나중에 행동하는 사람 대신 레이즈한 사람만 승률을 그대로 받는다.
+    raiser_model: bool,
+    /// 시험: 앤티처럼 카드를 받기 전에 팟에 넣어 둔 칩(bb).
+    dead: f64,
 }
 
 /// 두 상대가 같은 카드를 드는, 있을 수 없는 경우를 어떻게 할지.
@@ -342,10 +348,25 @@ impl TableGame {
             flops: Vec::new(),
             shares: Shares::new(seats, oop_factor, three),
             solved: Vec::new(),
+            raisers: Vec::new(),
+            raiser_model: false,
+            dead: 0.0,
         };
         game.grow(Hand::deal(seats), starting_stack, actions);
         game.solved = vec![None; game.ends.len()];
         Ok(game)
+    }
+
+    /// 시험: 셋이 플랍을 볼 때 레이즈한 사람만 승률을 그대로 받고, 나머지는 `three_way_factor`를 곱한다.
+    /// 아무도 레이즈하지 않았으면 모두 승률대로 나눈다.
+    pub fn favor_raiser(&mut self) {
+        self.raiser_model = true;
+    }
+
+    /// 시험: 팟에 앤티 `dead`bb를 넣어 둔다. 낸 앤티는 손익에서 빼지 않는다. 플랍을 보는 곳이 없는
+    /// 게임에서만 맞다.
+    pub fn add_dead(&mut self, dead: f64) {
+        self.dead = dead;
     }
 
     /// 자리의 순서. 프리플랍에서 행동하는 순서다.
@@ -457,6 +478,7 @@ impl TableGame {
                     }),
                 });
             }
+            self.raisers.push(hand.raiser);
             self.ends.push(TableEnd {
                 path: hand.path,
                 put: hand.put,
@@ -996,7 +1018,7 @@ impl TableGame {
     /// 끝난 곳의 값. 상대들의 도달 확률로 가중한 손익이다.
     fn settle(&self, at: usize, hero: Index, path: &Path, rare: f64) -> PerClass {
         let end = &self.ends[at];
-        let pot: f64 = end.put.iter().sum();
+        let pot: f64 = end.put.iter().sum::<f64>() + self.dead;
         let put = end.put[hero];
         // 셋이 올인한 뒤라 폴드하는 수밖에 없었던 자리다.
         if !end.left.contains(&self.seats[hero]) {
@@ -1037,6 +1059,7 @@ impl TableGame {
                 let last = [hero, first, second]
                     .into_iter()
                     .enumerate()
+                    .filter(|&(_, index)| !self.raiser_model || self.raisers[at] == Some(index))
                     .max_by_key(|&(_, index)| order(index))
                     .map(|(position, _)| position)
                     .filter(|_| !end.all_in);

@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("all-in", [players, stack]) => all_in(&equities, players.parse()?, stack.parse()?),
         ("factor", [folder]) => factor(&equities, Path::new(folder)),
         ("share", [folder]) => share(&equities, Path::new(folder)),
+        ("raiser", [folder]) => raiser(&equities, Path::new(folder)),
         _ => Err(USAGE.into()),
     }
 }
@@ -189,6 +190,77 @@ fn factor(equities: &ThreeWayEquities, folder: &Path) -> Result<(), Box<dyn Erro
         }
         let gains = game.evaluate(&strategy)?.deviation_gains;
         print_gains(&format!("보정값이 {factor}"), &game, &gains);
+    }
+    Ok(())
+}
+
+/// 레이즈한 사람만 승률을 그대로 받고 콜한 사람은 `factor`를 곱할 때, 구한 전략이 자리마다 얼마나 덜 버는지.
+fn raiser(equities: &ThreeWayEquities, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let (result, mut config) = load(folder)?;
+    let mut game = config.game(equities)?;
+    let tables = saved_tables(&config, &game, &result, folder)?;
+    for (&flop, table) in &tables {
+        game.set_flop_values(flop, Some(table))?;
+    }
+    let strategy = strategy(&game, &result, config.common.temperature)?;
+    print_gains("저장된 결과", &game, &numbers(&result["deviation_gains"]));
+    for factor in [0.6, 0.68, 0.75] {
+        config.three_way_factor = factor;
+        let mut game = config.game(equities)?;
+        game.favor_raiser();
+        for (&flop, table) in &tables {
+            game.set_flop_values(flop, Some(table))?;
+        }
+        let values = game.evaluate(&strategy)?;
+        print_gains(
+            &format!("콜한 사람이 {factor}"),
+            &game,
+            &values.deviation_gains,
+        );
+        let shown: Vec<String> = values
+            .average_evs
+            .iter()
+            .map(|ev| format!("{ev:.4}"))
+            .collect();
+        println!("    평균 손익 {}", shown.join(", "));
+        // 결정마다, 그 결정에서만 고쳐 더 버는 양(한 판에 bb)이 큰 것부터.
+        let mut losses = Vec::new();
+        for (index, evs) in values.decisions.iter().enumerate() {
+            let played = &strategy.frequencies[index];
+            let (mut loss, mut now, mut better) =
+                (0.0, vec![0.0; played.len()], vec![0.0; played.len()]);
+            for at in 0..HandClass::COUNT {
+                let ev = |action: usize| evs.action_evs[action][at].unwrap_or(0.0);
+                let best = (0..played.len())
+                    .max_by(|&a, &b| ev(a).total_cmp(&ev(b)))
+                    .ok_or("행동이 없다")?;
+                let mine: f64 = (0..played.len())
+                    .map(|action| played[action][at] * ev(action))
+                    .sum();
+                loss += evs.class_reach[at] * (ev(best) - mine);
+                for action in 0..played.len() {
+                    now[action] += evs.class_reach[at] * played[action][at] / evs.reach;
+                }
+                better[best] += evs.class_reach[at] / evs.reach;
+            }
+            losses.push((loss, index, now, better));
+        }
+        losses.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (loss, index, now, better) in losses.iter().take(8) {
+            let decision = &game.decisions()[*index];
+            let parts: Vec<String> = iter::zip(&decision.actions, iter::zip(now, better))
+                .map(|(action, (now, better))| {
+                    format!("{action} {:.1}→{:.1}%", 100.0 * now, 100.0 * better)
+                })
+                .collect();
+            println!(
+                "    {loss:.4}bb {} {} ({:.1}%): {}",
+                decision.seat,
+                decision.path,
+                100.0 * values.decisions[*index].reach,
+                parts.join(", ")
+            );
+        }
     }
     Ok(())
 }
