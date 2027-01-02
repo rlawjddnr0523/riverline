@@ -6,7 +6,7 @@
 /** 넣은 값을 브라우저에 남기는 이름. */
 const INPUTS = "riverline-calculator";
 /** 이보다 많으면 작게 올리는 선택이 중요해진다(bb). */
-const DEEP_BB = 15;
+const DEEP_BB = 10;
 
 /** `seat`는 내 자리, `shoved`는 먼저 올인한 자리들, `ranks`는 고른 숫자 두 개까지다. */
 const calc = { open: false, chips: "", blind: "", rival: "", ante: 0, players: 9, seat: "btn", shoved: [], ranks: "", suited: false };
@@ -154,7 +154,7 @@ function renderAnswer() {
   if (!wait) {
     if (wanted < stack) notes.push(`${bb(stack)}보다 적은 칩은 따로 풀지 않아 ${bb(stack)}의 답을 보여 드립니다.`);
     if (limited) notes.push(`상대가 가진 만큼만 걸리므로 ${bb(wanted)}로 봅니다.`);
-    if (!isCall && stack > DEEP_BB) notes.push("칩이 15bb를 넘으면 2bb쯤으로 작게 올리는 편이 나은 패가 많습니다. 여기서 폴드로 나와도 작게 올리면 이득일 수 있습니다.");
+    if (!isCall && stack > DEEP_BB) notes.push("칩이 10bb를 넘으면 올인보다 2bb쯤으로 작게 올리는 편이 나은 패가 많아집니다. 폴드로 나온 패도 작게 올리면 이득일 수 있습니다. 앤티가 없을 때의 답은 15bb 표에서 볼 수 있습니다.");
     const act = isCall ? "call" : "allin";
     $("calcShare").textContent = `이 상황에서는 가능한 패의 ${percent(share)}쯤으로 ${preflopLabel(act)}합니다.`;
     $("calcMatrix").replaceChildren(handMatrix(["fold", act], ["폴드", preflopLabel(act)], hand, (name) => {
